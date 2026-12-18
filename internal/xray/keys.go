@@ -1,4 +1,5 @@
-// Package xray 负责生成 Xray-core 配置、解析/导出分享链接以及管理 xray 进程。
+// Package xray generates Xray-core configs, parses/exports share links, and
+// supervises xray processes.
 package xray
 
 import (
@@ -10,7 +11,7 @@ import (
 	"golang.org/x/crypto/curve25519"
 )
 
-// RealityKeyPair 生成 REALITY 使用的 x25519 密钥对（base64url 无填充，与 `xray x25519` 一致）。
+// RealityKeyPair returns an x25519 key pair for REALITY (raw base64url, same as `xray x25519`).
 func RealityKeyPair() (priv, pub string, err error) {
 	k := make([]byte, 32)
 	if _, err = rand.Read(k); err != nil {
@@ -26,7 +27,7 @@ func RealityKeyPair() (priv, pub string, err error) {
 	return base64.RawURLEncoding.EncodeToString(k), base64.RawURLEncoding.EncodeToString(p), nil
 }
 
-// NewUUID 生成 v4 UUID。
+// NewUUID returns a v4 UUID.
 func NewUUID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
@@ -35,7 +36,7 @@ func NewUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// RandomHex 生成 n 字节随机数的 hex 字符串。
+// RandomHex returns n random bytes as hex.
 func RandomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)

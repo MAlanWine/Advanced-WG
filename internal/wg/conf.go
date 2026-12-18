@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// PeerConf 配置文件中的一个 [Peer] 段。
+// PeerConf is one [Peer] section.
 type PeerConf struct {
 	Comment      string
 	PublicKey    string
@@ -18,7 +18,7 @@ type PeerConf struct {
 	Keepalive    int
 }
 
-// Conf WireGuard (wg-quick 格式) 配置。
+// Conf is a WireGuard config in wg-quick format.
 type Conf struct {
 	PrivateKey string
 	Address    []string
@@ -27,10 +27,11 @@ type Conf struct {
 	Peers      []PeerConf
 }
 
-// Render 生成配置文本。stripped=true 时只输出 wg(8) 能识别的字段，用于 wg syncconf。
+// Render produces the config text. With stripped=true only fields understood by
+// wg(8) are written, for use with `wg syncconf`.
 func (c *Conf) Render(stripped bool) string {
 	var b strings.Builder
-	b.WriteString("# 由 Advanced-WG 自动生成并维护，请勿手动修改\n[Interface]\n")
+	b.WriteString("# Generated and maintained by Advanced-WG. Do not edit by hand.\n[Interface]\n")
 	fmt.Fprintf(&b, "PrivateKey = %s\n", c.PrivateKey)
 	if !stripped {
 		if len(c.Address) > 0 {
@@ -65,7 +66,7 @@ func (c *Conf) Render(stripped bool) string {
 	return b.String()
 }
 
-// WriteFile 以 0600 权限写入配置文件。
+// WriteFile writes a config file with mode 0600.
 func WriteFile(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -75,5 +76,5 @@ func WriteFile(path, content string) error {
 
 var ifaceRe = regexp.MustCompile(`^[a-zA-Z0-9_=+.-]{1,15}$`)
 
-// ValidInterfaceName 校验接口名（Linux 限制 15 字符）。
+// ValidInterfaceName validates an interface name (Linux allows at most 15 chars).
 func ValidInterfaceName(s string) bool { return ifaceRe.MatchString(s) }

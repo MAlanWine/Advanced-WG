@@ -15,26 +15,31 @@ import (
 	"time"
 
 	"advancedwg/internal/config"
+	"advancedwg/internal/i18n"
 )
 
-// DialFunc 自定义拨号（用于经代理链访问服务端）。
+// DialFunc is a custom dialer (used to reach the server through the relay chain).
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
-// Register 连接服务端并获取配置。
-// pin 为已固定的证书指纹；为空时信任首次连接（TOFU），返回值 seenFP 供调用方保存。
+// Register connects to the server and fetches the config.
+// pin is the pinned certificate fingerprint; when empty the first connection is
+// trusted (TOFU) and seenFP is returned so the caller can store it.
 func Register(ctx context.Context, host string, port int, pin string, req RegisterRequest, dial DialFunc) (cfg *config.ReceivedConfig, seenFP string, err error) {
 	pin = NormalizeFingerprint(pin)
 	tlsCfg := &tls.Config{
-		// 服务端使用自签名证书，改用证书指纹固定进行校验（见 VerifyPeerCertificate）。
+		// The server uses a self-signed certificate; it is verified by
+		// fingerprint pinning in VerifyPeerCertificate instead of a CA chain.
 		InsecureSkipVerify: true,
 		MinVersion:         tls.VersionTLS12,
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
 			if len(raw) == 0 {
-				return errors.New("服务端未提供证书")
+				return errors.New(i18n.T("server presented no certificate", "服务端未提供证书"))
 			}
 			seenFP = Fingerprint(raw[0])
 			if pin != "" && seenFP != pin {
-				return fmt.Errorf("证书指纹不匹配！期望 %s，实际 %s（可能遭到中间人攻击，或服务端实例已重建）",
+				return fmt.Errorf(i18n.T(
+					"certificate fingerprint mismatch! expected %s, got %s (possible man-in-the-middle, or the server instance was recreated)",
+					"证书指纹不匹配！期望 %s，实际 %s（可能遭到中间人攻击，或服务端实例已重建）"),
 					ShortFingerprint(pin), ShortFingerprint(seenFP))
 			}
 			return nil
@@ -56,7 +61,7 @@ func Register(ctx context.Context, host string, port int, pin string, req Regist
 	hreq.Header.Set("Content-Type", "application/json")
 	resp, err := hc.Do(hreq)
 	if err != nil {
-		return nil, seenFP, fmt.Errorf("连接服务端失败: %w", err)
+		return nil, seenFP, fmt.Errorf(i18n.T("cannot reach server: %w", "连接服务端失败: %w"), err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -69,14 +74,14 @@ func Register(ctx context.Context, host string, port int, pin string, req Regist
 		if e.Error == "" {
 			e.Error = http.StatusText(resp.StatusCode)
 		}
-		return nil, seenFP, fmt.Errorf("服务端拒绝 (HTTP %d): %s", resp.StatusCode, e.Error)
+		return nil, seenFP, fmt.Errorf(i18n.T("server refused (HTTP %d): %s", "服务端拒绝 (HTTP %d): %s"), resp.StatusCode, e.Error)
 	}
 	var rc config.ReceivedConfig
 	if err := json.Unmarshal(data, &rc); err != nil {
-		return nil, seenFP, fmt.Errorf("解析服务端响应失败: %w", err)
+		return nil, seenFP, fmt.Errorf(i18n.T("cannot parse server response: %w", "解析服务端响应失败: %w"), err)
 	}
 	if rc.Address == "" || rc.ServerPublicKey == "" || rc.WGPort == 0 {
-		return nil, seenFP, errors.New("服务端返回的配置不完整")
+		return nil, seenFP, errors.New(i18n.T("server returned an incomplete config", "服务端返回的配置不完整"))
 	}
 	rc.FetchedAt = time.Now()
 	return &rc, seenFP, nil

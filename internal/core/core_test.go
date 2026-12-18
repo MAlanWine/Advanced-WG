@@ -59,7 +59,7 @@ func TestRegisterFlow(t *testing.T) {
 		t.Fatalf("expected 401, got %v", err)
 	}
 	// 指纹不匹配
-	if _, _, err := api.Register(ctx, "127.0.0.1", port, strings.Repeat("ab", 32), req, nil); err == nil || !strings.Contains(err.Error(), "指纹不匹配") {
+	if _, _, err := api.Register(ctx, "127.0.0.1", port, strings.Repeat("ab", 32), req, nil); err == nil || !strings.Contains(err.Error(), "fingerprint mismatch") {
 		t.Fatalf("expected pin mismatch, got %v", err)
 	}
 	// TOFU 成功

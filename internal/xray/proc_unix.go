@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-// 放到独立进程组，避免终端信号直接影响 xray。
+// Run xray in its own process group so terminal signals don't hit it directly.
 func prepareCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }

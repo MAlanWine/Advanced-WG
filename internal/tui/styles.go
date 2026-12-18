@@ -1,5 +1,11 @@
 package tui
 
+// All UI decorations are plain ASCII on purpose: symbols such as "●", "→",
+// "…", "·" or "⚠" are "East Asian Ambiguous" width and render as 1 or 2
+// columns depending on terminal/locale, which breaks alignment (or shows
+// garbage on legacy consoles). Only the user's own text and Chinese UI
+// strings are non-ASCII.
+
 import (
 	"fmt"
 	"strings"
@@ -7,7 +13,12 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
+
+	"advancedwg/internal/i18n"
 )
+
+// T picks the English or Chinese string for the active language.
+var T = i18n.T
 
 var (
 	cAccent = lipgloss.AdaptiveColor{Light: "#5B4BDB", Dark: "#A594FF"}
@@ -18,7 +29,6 @@ var (
 
 	sTitle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(lipgloss.Color("#5B4BDB")).Padding(0, 1)
 	sAccent  = lipgloss.NewStyle().Foreground(cAccent)
-	sBold    = lipgloss.NewStyle().Bold(true)
 	sDim     = lipgloss.NewStyle().Foreground(cDim)
 	sOK      = lipgloss.NewStyle().Foreground(cGreen)
 	sErr     = lipgloss.NewStyle().Foreground(cRed)
@@ -27,26 +37,35 @@ var (
 	sSection = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
 	sKey     = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
 	sLabel   = lipgloss.NewStyle().Foreground(cDim)
-	sBox     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cAccent).Padding(1, 3)
 	sServer  = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF")).Background(lipgloss.Color("#1F6FEB"))
 	sClient  = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF")).Background(lipgloss.Color("#1A7F64"))
+
+	asciiBorder = lipgloss.Border{Top: "-", Bottom: "-", Left: "|", Right: "|", TopLeft: "+", TopRight: "+", BottomLeft: "+", BottomRight: "+"}
+	sBox        = lipgloss.NewStyle().Border(asciiBorder).BorderForeground(cAccent).Padding(1, 3)
 )
 
-// keys 渲染快捷键提示：keys("↑↓", "选择", "enter", "打开")
+const (
+	cursorMark = ">"
+	arrow      = "->"
+	ellipsis   = ".."
+	sep        = "  |  "
+)
+
+// keys renders key hints: keys("up/down", "select", "enter", "open").
 func keys(pairs ...string) string {
 	var parts []string
 	for i := 0; i+1 < len(pairs); i += 2 {
 		parts = append(parts, sKey.Render(pairs[i])+" "+sDim.Render(pairs[i+1]))
 	}
-	return strings.Join(parts, sDim.Render("  "))
+	return strings.Join(parts, "   ")
 }
 
-// cell 把字符串截断/填充到固定显示宽度（正确处理中文宽字符）。
+// cell truncates/pads s to a fixed display width (handles wide CJK characters).
 func cell(s string, w int) string {
-	return runewidth.FillRight(runewidth.Truncate(s, w, "…"), w)
+	return runewidth.FillRight(runewidth.Truncate(s, w, ellipsis), w)
 }
 
-// kvBlock 渲染两列的“标签 值”块。
+// kvBlock renders a two-column "label  value" block.
 func kvBlock(rows [][2]string) string {
 	lw := 8
 	for _, r := range rows {
@@ -64,7 +83,14 @@ func kvBlock(rows [][2]string) string {
 	return b.String()
 }
 
-func section(title string) string { return sSection.Render("▌" + title) }
+func section(title string) string { return sSection.Render(":: " + title) }
+
+func cursor(on bool) string {
+	if on {
+		return sAccent.Render(" " + cursorMark + " ")
+	}
+	return "   "
+}
 
 func humanBytes(n int64) string {
 	const unit = 1024
@@ -81,18 +107,18 @@ func humanBytes(n int64) string {
 
 func ago(t time.Time) string {
 	if t.IsZero() {
-		return "从未"
+		return T("never", "从未")
 	}
 	d := time.Since(t)
 	switch {
 	case d < time.Minute:
-		return fmt.Sprintf("%d 秒前", int(d.Seconds()))
+		return fmt.Sprintf(T("%ds ago", "%d 秒前"), int(d.Seconds()))
 	case d < time.Hour:
-		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+		return fmt.Sprintf(T("%dm ago", "%d 分钟前"), int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%d 小时前", int(d.Hours()))
+		return fmt.Sprintf(T("%dh ago", "%d 小时前"), int(d.Hours()))
 	default:
-		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
+		return fmt.Sprintf(T("%dd ago", "%d 天前"), int(d.Hours()/24))
 	}
 }
 
@@ -110,14 +136,14 @@ func uptime(d time.Duration) string {
 
 func yesNo(b bool) string {
 	if b {
-		return "是"
+		return T("yes", "是")
 	}
-	return "否"
+	return T("no", "否")
 }
 
 func orDash(s string) string {
 	if s == "" {
-		return sDim.Render("—")
+		return sDim.Render("-")
 	}
 	return s
 }

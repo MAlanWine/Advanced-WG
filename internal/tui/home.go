@@ -9,6 +9,7 @@ import (
 
 	"advancedwg/internal/config"
 	"advancedwg/internal/core"
+	"advancedwg/internal/i18n"
 )
 
 type homeItem struct {
@@ -22,10 +23,12 @@ type homeScreen struct {
 	nodes  int
 }
 
-func (s *homeScreen) Title() string { return "主界面" }
+func (s *homeScreen) Title() string { return T("Home", "主界面") }
 
 func (s *homeScreen) Help() string {
-	return keys("↑↓", "选择", "enter", "打开", "n", "新建服务端", "c", "新建客户端", "s", "启动/停止", "d", "删除", "x", "节点库", "q", "退出")
+	return keys("up/down", T("select", "选择"), "enter", T("open", "打开"), "n", T("new server", "新建服务端"),
+		"c", T("new client", "新建客户端"), "s", T("start/stop", "启动/停止"), "d", T("delete", "删除"),
+		"x", T("nodes", "节点库"), "L", T("中文", "English"), "q", T("quit", "退出"))
 }
 
 func (s *homeScreen) refresh(a *App) {
@@ -81,6 +84,16 @@ func (s *homeScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 		return a.Push(clientForm(a, nil))
 	case "x":
 		return a.Push(&nodesScreen{})
+	case "L":
+		next := i18n.ZH
+		if i18n.IsZH() {
+			next = i18n.EN
+		}
+		if err := a.SetLanguage(next); err != nil {
+			a.Fail(err)
+		} else {
+			a.Flash(T("Language: English", "语言：简体中文"))
+		}
 	case "s", " ":
 		if it.kind == "inst" {
 			return toggleInstance(a, it.inst)
@@ -88,9 +101,12 @@ func (s *homeScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 	case "d", "delete":
 		if it.kind == "inst" {
 			in := it.inst
-			a.Confirm(fmt.Sprintf("删除实例「%s」？\n运行中的实例会先被停止，相关配置文件会被删除。", in.Name), func() tea.Cmd {
-				return a.Run("正在删除 "+in.Name+" …", func() (string, error) {
-					return "已删除实例 " + in.Name, a.eng.Delete(in.ID)
+			a.Confirm(func() string {
+				return fmt.Sprintf(T("Delete instance %q?\nIt will be stopped first if running, and its generated config files removed.",
+					"删除实例「%s」？\n运行中的实例会先被停止，相关配置文件会被删除。"), in.Name)
+			}, func() tea.Cmd {
+				return a.Run(T("deleting ", "正在删除 ")+in.Name+" ...", func() (string, error) {
+					return T("deleted instance ", "已删除实例 ") + in.Name, a.eng.Delete(in.ID)
 				})
 			})
 		}
@@ -107,62 +123,83 @@ func instanceScreen(in *config.Instance) screen {
 	return &clientScreen{id: in.ID}
 }
 
-// toggleInstance 启动或停止实例。
+// toggleInstance starts or stops an instance.
 func toggleInstance(a *App, in *config.Instance) tea.Cmd {
 	if a.eng.IsRunning(in.ID) {
-		return a.Run("正在停止 "+in.Name+" …", func() (string, error) {
-			return "已停止 " + in.Name, a.eng.Stop(in.ID)
+		return a.Run(T("stopping ", "正在停止 ")+in.Name+" ...", func() (string, error) {
+			return T("stopped ", "已停止 ") + in.Name, a.eng.Stop(in.ID)
 		})
 	}
-	return a.Run("正在启动 "+in.Name+" …", func() (string, error) {
-		return "已启动 " + in.Name, a.eng.Start(in.ID)
+	return a.Run(T("starting ", "正在启动 ")+in.Name+" ...", func() (string, error) {
+		return T("started ", "已启动 ") + in.Name, a.eng.Start(in.ID)
 	})
+}
+
+// statusMark is the one-character status used in lists: * running, - stopped, ~ busy.
+func statusMark(a *App, id string) string {
+	st := a.eng.Status(id)
+	switch {
+	case st.Busy:
+		return sWarn.Render("~")
+	case st.Running:
+		return sOK.Render("*")
+	default:
+		return sDim.Render("-")
+	}
 }
 
 func statusText(a *App, id string) string {
 	st := a.eng.Status(id)
 	switch {
 	case st.Busy:
-		return sWarn.Render("◌ 处理中")
+		return sWarn.Render(T("~ BUSY", "~ 处理中"))
 	case st.Running:
-		t := sOK.Render("● 运行中") + sDim.Render("  已运行 "+uptime(time.Since(st.Since)))
+		t := sOK.Render(T("* RUNNING", "* 运行中")) + sDim.Render(T("  up ", "  已运行 ")+uptime(time.Since(st.Since)))
 		if st.HasXray && !st.XrayRunning {
-			t += sErr.Render("  · xray 已退出，正在重启")
+			t += sErr.Render(T("  | xray exited, restarting", "  | xray 已退出，正在重启"))
 		}
 		return t
 	default:
-		return sDim.Render("○ 已停止")
+		return sDim.Render(T("- STOPPED", "- 已停止"))
 	}
 }
 
 func instanceSummary(in *config.Instance) string {
 	if in.Kind == config.KindServer {
 		sc := in.Server
-		x := "Xray 关闭"
+		x := T("Xray off", "Xray 关闭")
 		if sc.XrayEnabled {
 			x = fmt.Sprintf("Xray:%d", sc.XrayPort)
 		}
-		return fmt.Sprintf("%s  API:%d  WG:%d  %s  %s  %d 个客户端", in.Interface, sc.APIPort, sc.WGPort, x, sc.Subnet, len(sc.Peers))
+		return fmt.Sprintf(T("%s  API:%d  WG:%d  %s  %s  %d client(s)", "%s  API:%d  WG:%d  %s  %s  %d 个客户端"),
+			in.Interface, sc.APIPort, sc.WGPort, x, sc.Subnet, len(sc.Peers))
 	}
 	cc := in.Client
-	mode := "直连"
+	mode := T("direct", "直连")
 	if cc.Mode == config.ModeXray {
 		mode = "Xray"
 		if len(cc.Chain) > 0 {
-			mode += fmt.Sprintf("+链(%d)", len(cc.Chain))
+			mode += fmt.Sprintf(T("+chain(%d)", "+链(%d)"), len(cc.Chain))
 		}
 	}
-	addr := "未获取配置"
+	addr := T("no config yet", "未获取配置")
 	if cc.Received != nil {
 		addr = cc.Received.Address
 	}
 	return fmt.Sprintf("%s  %s:%d  %s  %s", in.Interface, cc.ServerHost, cc.APIPort, mode, addr)
 }
 
+func kindBadge(k config.Kind) string {
+	if k == config.KindServer {
+		return sServer.Render(cell(" "+T("SERVER", "服务端"), 8))
+	}
+	return sClient.Render(cell(" "+T("CLIENT", "客户端"), 8))
+}
+
 func (s *homeScreen) View(a *App) string {
 	s.refresh(a)
 	var b strings.Builder
-	b.WriteString("  " + section("实例") + "\n")
+	b.WriteString("  " + section(T("Instances", "实例")) + "\n")
 	ninst := 0
 	for i, it := range s.items {
 		if it.kind != "inst" {
@@ -170,51 +207,38 @@ func (s *homeScreen) View(a *App) string {
 		}
 		ninst++
 		in := it.inst
-		cur := "   "
 		name := cell(in.Name, 18)
 		if i == s.cursor {
-			cur = sAccent.Render(" ▸ ")
 			name = sSel.Render(name)
 		}
-		dot := sDim.Render("○")
-		st := a.eng.Status(in.ID)
-		if st.Busy {
-			dot = sWarn.Render("◌")
-		} else if st.Running {
-			dot = sOK.Render("●")
-		}
-		badge := sServer.Render(" 服务端 ")
-		if in.Kind == config.KindClient {
-			badge = sClient.Render(" 客户端 ")
-		}
-		b.WriteString(cur + dot + " " + badge + " " + name + "  " + sDim.Render(instanceSummary(in)) + "\n")
+		b.WriteString(cursor(i == s.cursor) + statusMark(a, in.ID) + " " + kindBadge(in.Kind) + " " + name + "  " + sDim.Render(instanceSummary(in)) + "\n")
 	}
 	if ninst == 0 {
-		b.WriteString(sDim.Render("     还没有实例。按 n 新建服务端，按 c 新建客户端。") + "\n")
+		b.WriteString(sDim.Render(T("     No instances yet. Press n to create a server, c to create a client.",
+			"     还没有实例。按 n 新建服务端，按 c 新建客户端。")) + "\n")
 	}
-	b.WriteString("\n  " + section("其它") + "\n")
+	b.WriteString("\n  " + section(T("More", "其它")) + "\n")
 	for i, it := range s.items {
 		if it.kind == "inst" {
 			continue
 		}
-		cur := "   "
 		sel := i == s.cursor
-		if sel {
-			cur = sAccent.Render(" ▸ ")
-		}
 		var label, desc string
 		switch it.kind {
 		case "nodes":
-			label, desc = "Xray 节点库", fmt.Sprintf("%d 个节点 — 用于代理链（机场/加速节点）或保存 Xray 服务器连接信息", s.nodes)
+			label = T("Xray Nodes", "Xray 节点库")
+			desc = fmt.Sprintf(T("%d node(s) - relay/upstream nodes for the proxy chain, or saved Xray server profiles",
+				"%d 个节点 - 用于代理链的中转/上游节点，或保存的 Xray 服务器连接信息"), s.nodes)
 		case "settings":
-			label, desc = "设置", "xray / WireGuard 工具路径、日志级别"
+			label = T("Settings", "设置")
+			desc = T("language, xray / WireGuard tool paths, log level", "语言、xray / WireGuard 工具路径、日志级别")
 		}
 		label = cell(label, 18)
 		if sel {
 			label = sSel.Render(label)
 		}
-		b.WriteString(cur + "◆ " + label + "  " + sDim.Render(desc) + "\n")
+		b.WriteString(cursor(sel) + "  " + label + "  " + sDim.Render(desc) + "\n")
 	}
-	b.WriteString("\n" + sDim.Render("  数据目录: "+a.eng.Store.Dir()+"   ·   Advanced-WG "+core.Version))
+	b.WriteString("\n" + sDim.Render("  "+T("Data dir: ", "数据目录: ")+a.eng.Store.Dir()+sep+"Advanced-WG "+core.Version))
 	return b.String()
 }

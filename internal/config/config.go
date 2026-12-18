@@ -1,5 +1,5 @@
-// Package config 定义 Advanced-WG 的持久化数据模型与存储。
-// 所有数据保存在数据目录下的 state.json 中（权限 0600，包含私钥）。
+// Package config defines the persistent data model and its storage.
+// Everything lives in <data dir>/state.json (mode 0600, it contains private keys).
 package config
 
 import (
@@ -12,11 +12,13 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"advancedwg/internal/i18n"
 )
 
 const AppName = "advanced-wg"
 
-// Kind 实例类型。
+// Kind is the instance type.
 type Kind string
 
 const (
@@ -24,15 +26,15 @@ const (
 	KindClient Kind = "client"
 )
 
-// Mode 客户端连接方式。
+// Mode is how a client reaches the server's WireGuard.
 type Mode string
 
 const (
-	ModeDirect Mode = "direct" // 直连 WireGuard 端口
-	ModeXray   Mode = "xray"   // 经由 Xray (dokodemo-door + VLESS) 转发
+	ModeDirect Mode = "direct" // WireGuard UDP straight to the server
+	ModeXray   Mode = "xray"   // WireGuard UDP carried over Xray (dokodemo-door + VLESS over TCP)
 )
 
-// Peer 服务端记录的一个已注册客户端。
+// Peer is a client registered on a server.
 type Peer struct {
 	Name         string    `json:"name"`
 	PublicKey    string    `json:"public_key"`
@@ -43,7 +45,7 @@ type Peer struct {
 	LastSeen     time.Time `json:"last_seen"`
 }
 
-// ServerConfig 服务端实例配置。
+// ServerConfig is the configuration of a server instance.
 type ServerConfig struct {
 	APIPort     int    `json:"api_port"`
 	WGPort      int    `json:"wg_port"`
@@ -69,7 +71,7 @@ type ServerConfig struct {
 	Peers []Peer `json:"peers"`
 }
 
-// XrayParams 服务端下发给客户端的 Xray 连接参数。
+// XrayParams are the Xray connection parameters a server hands to its clients.
 type XrayParams struct {
 	Port        int    `json:"port"`
 	Protocol    string `json:"protocol"`
@@ -81,9 +83,9 @@ type XrayParams struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
-// ReceivedConfig 客户端从服务端获取到的连接配置。
+// ReceivedConfig is what a client obtained from the server.
 type ReceivedConfig struct {
-	Address         string      `json:"address"` // 例如 10.66.0.2/24
+	Address         string      `json:"address"` // e.g. 10.66.0.2/24
 	ServerIP        string      `json:"server_ip"`
 	Subnet          string      `json:"subnet"`
 	ServerPublicKey string      `json:"server_public_key"`
@@ -95,21 +97,21 @@ type ReceivedConfig struct {
 	FetchedAt       time.Time   `json:"fetched_at"`
 }
 
-// ClientConfig 客户端实例配置。
+// ClientConfig is the configuration of a client instance.
 type ClientConfig struct {
 	ServerHost  string          `json:"server_host"`
 	APIPort     int             `json:"api_port"`
 	Token       string          `json:"token"`
-	Fingerprint string          `json:"fingerprint"` // 服务端证书 SHA-256 指纹（固定）
+	Fingerprint string          `json:"fingerprint"` // pinned SHA-256 of the server certificate
 	Mode        Mode            `json:"mode"`
-	LocalPort   int             `json:"local_port"` // dokodemo-door 本地 UDP 端口
-	Chain       []string        `json:"chain"`      // 代理链节点 ID，顺序：第一跳 → 最后一跳
+	LocalPort   int             `json:"local_port"` // local dokodemo-door UDP port
+	Chain       []string        `json:"chain"`      // relay node IDs, first hop first
 	PrivateKey  string          `json:"private_key"`
 	PublicKey   string          `json:"public_key"`
 	Received    *ReceivedConfig `json:"received,omitempty"`
 }
 
-// Instance 一个服务端或客户端实例。
+// Instance is either a server or a client.
 type Instance struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name"`
@@ -121,7 +123,7 @@ type Instance struct {
 	Client    *ClientConfig `json:"client,omitempty"`
 }
 
-// Node Xray 节点库中的一个出站节点。
+// Node is an outbound entry in the Xray node library.
 type Node struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
@@ -131,7 +133,7 @@ type Node struct {
 	UUID          string `json:"uuid,omitempty"`
 	Password      string `json:"password,omitempty"`
 	Username      string `json:"username,omitempty"`
-	Method        string `json:"method,omitempty"` // ss 加密方式 / vmess security
+	Method        string `json:"method,omitempty"` // shadowsocks cipher / vmess security
 	AlterID       int    `json:"alter_id,omitempty"`
 	Flow          string `json:"flow,omitempty"`
 	Network       string `json:"network,omitempty"`  // tcp ws grpc httpupgrade xhttp
@@ -142,20 +144,21 @@ type Node struct {
 	PublicKey     string `json:"public_key,omitempty"`
 	ShortID       string `json:"short_id,omitempty"`
 	SpiderX       string `json:"spider_x,omitempty"`
-	Path          string `json:"path,omitempty"` // ws/httpupgrade/xhttp 路径，或 grpc serviceName
+	Path          string `json:"path,omitempty"` // ws/httpupgrade/xhttp path, or gRPC serviceName
 	Host          string `json:"host,omitempty"`
 	AllowInsecure bool   `json:"allow_insecure,omitempty"`
 }
 
-// Settings 全局设置。
+// Settings are global settings.
 type Settings struct {
 	XrayPath     string `json:"xray_path"`
-	WGQuickPath  string `json:"wg_quick_path"` // Linux/macOS: wg-quick；Windows: wireguard.exe
+	WGQuickPath  string `json:"wg_quick_path"` // Linux/macOS: wg-quick; Windows: wireguard.exe
 	WGPath       string `json:"wg_path"`
 	XrayLogLevel string `json:"xray_log_level"`
+	Language     string `json:"language"` // en | zh
 }
 
-// Data 是 state.json 的完整内容。
+// Data is the full content of state.json.
 type Data struct {
 	Version   int         `json:"version"`
 	Settings  Settings    `json:"settings"`
@@ -163,7 +166,7 @@ type Data struct {
 	Nodes     []*Node     `json:"nodes"`
 }
 
-// Instance 按 ID 查找（返回内部指针，仅在 Update 回调中使用）。
+// Instance looks an instance up by ID (internal pointer; use inside Update only).
 func (d *Data) Instance(id string) *Instance {
 	for _, in := range d.Instances {
 		if in.ID == id {
@@ -173,7 +176,7 @@ func (d *Data) Instance(id string) *Instance {
 	return nil
 }
 
-// Node 按 ID 查找。
+// Node looks a node up by ID.
 func (d *Data) Node(id string) *Node {
 	for _, n := range d.Nodes {
 		if n.ID == id {
@@ -183,7 +186,7 @@ func (d *Data) Node(id string) *Node {
 	return nil
 }
 
-// RemoveInstance 删除实例。
+// RemoveInstance deletes an instance.
 func (d *Data) RemoveInstance(id string) {
 	out := d.Instances[:0]
 	for _, in := range d.Instances {
@@ -194,7 +197,7 @@ func (d *Data) RemoveInstance(id string) {
 	d.Instances = out
 }
 
-// RemoveNode 删除节点，并从所有客户端代理链中移除。
+// RemoveNode deletes a node and removes it from every client's relay chain.
 func (d *Data) RemoveNode(id string) {
 	out := d.Nodes[:0]
 	for _, n := range d.Nodes {
@@ -217,7 +220,7 @@ func (d *Data) RemoveNode(id string) {
 	}
 }
 
-// InterfaceInUse 判断接口名是否已被其它实例使用。
+// InterfaceInUse reports whether another instance already uses the interface name.
 func (d *Data) InterfaceInUse(name, exceptID string) bool {
 	for _, in := range d.Instances {
 		if in.ID != exceptID && in.Interface == name {
@@ -227,24 +230,14 @@ func (d *Data) InterfaceInUse(name, exceptID string) bool {
 	return false
 }
 
-// NextInterfaceName 返回一个未被使用的接口名 awgN。
-func (d *Data) NextInterfaceName() string {
-	for i := 0; ; i++ {
-		name := fmt.Sprintf("awg%d", i)
-		if !d.InterfaceInUse(name, "") {
-			return name
-		}
-	}
-}
-
-// NewID 生成随机 ID。
+// NewID returns a random ID.
 func NewID() string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
-// DefaultDir 返回默认数据目录，可用环境变量 ADVANCED_WG_HOME 覆盖。
+// DefaultDir is the default data directory; ADVANCED_WG_HOME overrides it.
 func DefaultDir() (string, error) {
 	if d := os.Getenv("ADVANCED_WG_HOME"); d != "" {
 		return d, nil
@@ -256,14 +249,14 @@ func DefaultDir() (string, error) {
 	return filepath.Join(base, AppName), nil
 }
 
-// Store 线程安全的持久化存储。对外读取接口均返回深拷贝。
+// Store is the thread-safe persistent store. All read accessors return deep copies.
 type Store struct {
 	mu   sync.Mutex
 	dir  string
 	data Data
 }
 
-// Open 打开（或初始化）数据目录。
+// Open opens (or initializes) a data directory.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -272,7 +265,7 @@ func Open(dir string) (*Store, error) {
 	b, err := os.ReadFile(s.statePath())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		s.data = Data{Version: 1, Settings: Settings{XrayLogLevel: "warning"}}
+		s.data = Data{Version: 1, Settings: Settings{XrayLogLevel: "warning", Language: i18n.EN}}
 		if err := s.save(); err != nil {
 			return nil, err
 		}
@@ -280,7 +273,7 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	default:
 		if err := json.Unmarshal(b, &s.data); err != nil {
-			return nil, fmt.Errorf("解析 %s 失败: %w", s.statePath(), err)
+			return nil, fmt.Errorf(i18n.T("cannot parse %s: %w", "解析 %s 失败: %w"), s.statePath(), err)
 		}
 	}
 	return s, nil
@@ -288,7 +281,7 @@ func Open(dir string) (*Store, error) {
 
 func (s *Store) statePath() string { return filepath.Join(s.dir, "state.json") }
 
-// Dir 数据目录。
+// Dir is the data directory.
 func (s *Store) Dir() string { return s.dir }
 
 func (s *Store) save() error {
@@ -303,7 +296,8 @@ func (s *Store) save() error {
 	return os.Rename(tmp, s.statePath())
 }
 
-// Update 在锁内修改数据并保存。fn 返回错误时不保存（内存中的修改也会被回滚）。
+// Update mutates the data under the lock and saves it. If fn fails, nothing is
+// saved and the in-memory changes are rolled back.
 func (s *Store) Update(fn func(d *Data) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -315,7 +309,7 @@ func (s *Store) Update(fn func(d *Data) error) error {
 	return s.save()
 }
 
-// Instances 返回所有实例的拷贝。
+// Instances returns copies of all instances.
 func (s *Store) Instances() []*Instance {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -326,7 +320,7 @@ func (s *Store) Instances() []*Instance {
 	return out
 }
 
-// Instance 返回指定实例的拷贝。
+// Instance returns a copy of one instance.
 func (s *Store) Instance(id string) (*Instance, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -337,7 +331,7 @@ func (s *Store) Instance(id string) (*Instance, bool) {
 	return clone(in), true
 }
 
-// Nodes 返回所有节点的拷贝。
+// Nodes returns copies of all nodes.
 func (s *Store) Nodes() []*Node {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -348,7 +342,7 @@ func (s *Store) Nodes() []*Node {
 	return out
 }
 
-// Node 返回指定节点的拷贝。
+// Node returns a copy of one node.
 func (s *Store) Node(id string) (*Node, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -359,7 +353,7 @@ func (s *Store) Node(id string) (*Node, bool) {
 	return clone(n), true
 }
 
-// Settings 返回全局设置。
+// Settings returns the global settings.
 func (s *Store) Settings() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()

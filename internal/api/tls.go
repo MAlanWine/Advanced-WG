@@ -1,4 +1,5 @@
-// Package api 实现服务端的鉴权/配置下发服务（HTTPS + 证书指纹固定）及其客户端。
+// Package api implements the server's authentication / config-distribution
+// service (HTTPS with certificate pinning) and its client.
 package api
 
 import (
@@ -16,7 +17,8 @@ import (
 	"time"
 )
 
-// GenerateCert 生成自签名 ECDSA P-256 证书，返回 PEM 与 SHA-256 指纹。
+// GenerateCert creates a self-signed ECDSA P-256 certificate and returns the
+// PEM blocks plus its SHA-256 fingerprint.
 func GenerateCert() (certPEM, keyPEM, fingerprint string, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -49,31 +51,31 @@ func GenerateCert() (certPEM, keyPEM, fingerprint string, err error) {
 	return certPEM, keyPEM, Fingerprint(der), nil
 }
 
-// Fingerprint 计算证书 DER 的 SHA-256 指纹（小写 hex）。
+// Fingerprint is the SHA-256 of a DER certificate (lowercase hex).
 func Fingerprint(der []byte) string {
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:])
 }
 
-// FingerprintFromPEM 从 PEM 计算指纹。
+// FingerprintFromPEM computes the fingerprint of a PEM certificate.
 func FingerprintFromPEM(certPEM string) (string, error) {
 	b, _ := pem.Decode([]byte(certPEM))
 	if b == nil {
-		return "", errors.New("无效的证书")
+		return "", errors.New("invalid certificate")
 	}
 	return Fingerprint(b.Bytes), nil
 }
 
-// NormalizeFingerprint 去掉冒号/空格并转小写，便于比较用户粘贴的指纹。
+// NormalizeFingerprint strips colons/spaces and lowercases, so pasted fingerprints compare equal.
 func NormalizeFingerprint(s string) string {
 	return strings.ToLower(strings.NewReplacer(":", "", " ", "", "-", "").Replace(strings.TrimSpace(s)))
 }
 
-// ShortFingerprint 显示用的短指纹。
+// ShortFingerprint is a shortened fingerprint for display.
 func ShortFingerprint(fp string) string {
 	fp = NormalizeFingerprint(fp)
 	if len(fp) > 16 {
-		return fp[:16] + "…"
+		return fp[:16] + "..."
 	}
 	return fp
 }

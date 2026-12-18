@@ -15,7 +15,9 @@ const (
 	wgToolName    = "wg"
 )
 
-var installHint = "Linux: apt/dnf install wireguard-tools；macOS: brew install wireguard-tools"
+func installHint() string {
+	return "Linux: apt/dnf install wireguard-tools; macOS: brew install wireguard-tools"
+}
 
 var extraDirs = []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/usr/sbin", "/sbin", "/bin"}
 
@@ -32,7 +34,7 @@ func lookup(name string) string {
 	return name
 }
 
-// childEnv 在 macOS 上把 Homebrew 目录放到 PATH 前面：wg-quick 需要 bash ≥ 4。
+// childEnv puts Homebrew directories first in PATH on macOS: wg-quick needs bash >= 4.
 func childEnv() []string {
 	env := os.Environ()
 	if runtime.GOOS != "darwin" {
@@ -49,7 +51,7 @@ func childEnv() []string {
 
 func prepareCmd(*exec.Cmd) {}
 
-// realName macOS 上 wg-quick 使用 utunN，真实名称记录在 /var/run/wireguard/<iface>.name。
+// realName: on macOS wg-quick uses utunN; the real name is in /var/run/wireguard/<iface>.name.
 func (m *Manager) realName(iface string) string {
 	if runtime.GOOS == "darwin" {
 		if b, err := os.ReadFile("/var/run/wireguard/" + iface + ".name"); err == nil {
@@ -59,7 +61,7 @@ func (m *Manager) realName(iface string) string {
 	return iface
 }
 
-// Up 使用 wg-quick 启动接口（配置文件名即接口名）。
+// Up brings the interface up with wg-quick (the config file name is the interface name).
 func (m *Manager) Up(iface, confPath string) error {
 	if m.IsUp(iface) {
 		_, _ = run(m.QuickTool(), "down", confPath)
@@ -68,7 +70,7 @@ func (m *Manager) Up(iface, confPath string) error {
 	return err
 }
 
-// Down 使用 wg-quick 关闭接口。
+// Down brings the interface down with wg-quick.
 func (m *Manager) Down(iface, confPath string) error {
 	if !m.IsUp(iface) {
 		return nil
@@ -77,5 +79,5 @@ func (m *Manager) Down(iface, confPath string) error {
 	return err
 }
 
-// IsAdmin 是否以 root 运行。
+// IsAdmin reports whether the process runs as root.
 func IsAdmin() bool { return os.Geteuid() == 0 }

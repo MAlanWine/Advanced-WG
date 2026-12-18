@@ -111,7 +111,7 @@ func TestClientConfigChain(t *testing.T) {
 			dialer[o.Tag] = so["dialerProxy"].(string)
 		}
 	}
-	// 本机 → first(chain-1) → second(chain-2) → server
+	// this host -> first(chain-1) -> second(chain-2) -> server
 	if cfg.Outbounds[0].Tag != "to-server" || dialer["to-server"] != "chain-2" || dialer["chain-2"] != "chain-1" || dialer["chain-1"] != "" {
 		t.Fatalf("unexpected chain wiring: %v\n%s", dialer, b)
 	}

@@ -75,7 +75,7 @@ func startXray(t *testing.T, bin string, cfg []byte, out io.Writer) {
 	t.Cleanup(p.Stop)
 }
 
-// socksNodeServer 启动一个本地 SOCKS5 xray，模拟“机场节点”，并打开访问日志。
+// socksNodeServer starts a local SOCKS5 xray acting as a relay node, with access logging.
 func socksNodeServer(t *testing.T, bin string) (int, *syncBuf) {
 	port := tcpPort(t)
 	cfg := fmt.Sprintf(`{"log":{"loglevel":"info"},
@@ -234,7 +234,7 @@ func TestIntegrationTunnelReality(t *testing.T) {
 	runTunnel(t, "reality", os.Getenv("XRAY_REALITY_CHAIN") != "")
 }
 
-// TestIntegrationFetchProxy 验证“经代理链获取配置”使用的本地 SOCKS5 → 代理链。
+// TestIntegrationFetchProxy checks the local SOCKS5 -> relay chain used to fetch configs through the chain.
 func TestIntegrationFetchProxy(t *testing.T) {
 	bin := xrayBin(t)
 	nodePort, nodeLog := socksNodeServer(t, bin)

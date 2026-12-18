@@ -31,7 +31,7 @@ func statsCmd(a *App, id string) tea.Cmd {
 	}
 }
 
-// ---------------------------------------------------------------- 服务端详情
+// ---------------------------------------------------------------- server detail
 
 type serverScreen struct {
 	id     string
@@ -39,10 +39,12 @@ type serverScreen struct {
 	stats  map[string]wg.PeerStatus
 }
 
-func (s *serverScreen) Title() string { return "服务端" }
+func (s *serverScreen) Title() string { return T("Server", "服务端") }
 
 func (s *serverScreen) Help() string {
-	return keys("s", "启动/停止", "e", "编辑", "i", "接入信息", "t", "重置令牌", "↑↓", "选择客户端", "x", "移除客户端", "l", "日志", "esc", "返回")
+	return keys("s", T("start/stop", "启动/停止"), "e", T("edit", "编辑"), "i", T("join info", "接入信息"),
+		"t", T("new token", "重置令牌"), "up/down", T("select client", "选择客户端"), "x", T("remove client", "移除客户端"),
+		"l", T("log", "日志"), "esc", T("back", "返回"))
 }
 
 func (s *serverScreen) Init(a *App) tea.Cmd { return statsCmd(a, s.id) }
@@ -73,9 +75,17 @@ func (s *serverScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 		case "e":
 			return a.Push(serverForm(a, inst))
 		case "l":
-			return a.Push(newLogViewer("日志 · "+inst.Name, a.eng.Logs(s.id).Lines))
+			name := inst.Name
+			return a.Push(newLogViewer(func() string { return T("Log: ", "日志：") + name }, a.eng.Logs(s.id).Lines))
 		case "i":
-			return a.Push(newTextViewer("接入信息 · "+inst.Name, accessInfo(inst)))
+			id := s.id
+			return a.Push(newTextViewer(func() string { return T("Join info: ", "接入信息：") + inst.Name }, func() string {
+				cur, ok := a.eng.Store.Instance(id)
+				if !ok {
+					return ""
+				}
+				return accessInfo(cur)
+			}))
 		case "up", "k":
 			if s.cursor > 0 {
 				s.cursor--
@@ -85,21 +95,27 @@ func (s *serverScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 				s.cursor++
 			}
 		case "t":
-			a.Confirm("重新生成接入令牌？\n已注册的客户端不受影响，新客户端需使用新令牌。", func() tea.Cmd {
+			a.Confirm(func() string {
+				return T("Generate a new access token?\nAlready registered clients keep working; new clients must use the new token.",
+					"重新生成接入令牌？\n已注册的客户端不受影响，新客户端需使用新令牌。")
+			}, func() tea.Cmd {
 				tok, err := a.eng.RegenerateToken(s.id)
 				if err != nil {
 					a.Fail(err)
 				} else {
-					a.Flash("新令牌: " + tok)
+					a.Flash(T("new token: ", "新令牌: ") + tok)
 				}
 				return nil
 			})
 		case "x", "delete":
 			if s.cursor < len(peers) {
 				p := peers[s.cursor]
-				a.Confirm(fmt.Sprintf("移除客户端「%s」(%s)？\n它将无法再连接，需重新获取配置才能再次加入。", p.Name, p.IP), func() tea.Cmd {
-					return a.Run("正在移除客户端 …", func() (string, error) {
-						return "已移除客户端 " + p.Name, a.eng.RemovePeer(s.id, p.PublicKey)
+				a.Confirm(func() string {
+					return fmt.Sprintf(T("Remove client %q (%s)?\nIt will no longer be able to connect until it fetches a config again.",
+						"移除客户端「%s」(%s)？\n它将无法再连接，需重新获取配置才能再次加入。"), p.Name, p.IP)
+				}, func() tea.Cmd {
+					return a.Run(T("removing client ...", "正在移除客户端 ..."), func() (string, error) {
+						return T("removed client ", "已移除客户端 ") + p.Name, a.eng.RemovePeer(s.id, p.PublicKey)
 					})
 				})
 			}
@@ -110,18 +126,18 @@ func (s *serverScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 
 func xrayServerDesc(sc *config.ServerConfig) string {
 	if !sc.XrayEnabled {
-		return sDim.Render("未启用（客户端只能直连）")
+		return sDim.Render(T("disabled (clients can only connect directly)", "未启用（客户端只能直连）"))
 	}
 	if sc.XraySecurity == "reality" {
-		return fmt.Sprintf("%d/tcp  VLESS + REALITY  SNI=%s  目标=%s", sc.XrayPort, sc.RealitySNI, sc.RealityDest)
+		return fmt.Sprintf(T("%d/tcp  VLESS + REALITY  SNI=%s  target=%s", "%d/tcp  VLESS + REALITY  SNI=%s  目标=%s"), sc.XrayPort, sc.RealitySNI, sc.RealityDest)
 	}
-	return fmt.Sprintf("%d/tcp  VLESS（无加密层）", sc.XrayPort)
+	return fmt.Sprintf(T("%d/tcp  VLESS (no security layer)", "%d/tcp  VLESS（无加密层）"), sc.XrayPort)
 }
 
 func (s *serverScreen) View(a *App) string {
 	inst, ok := a.eng.Store.Instance(s.id)
 	if !ok {
-		return "  实例不存在"
+		return "  " + T("instance not found", "实例不存在")
 	}
 	sc := inst.Server
 	srvIP := ""
@@ -129,50 +145,46 @@ func (s *serverScreen) View(a *App) string {
 		srvIP = p.Addr().Next().String()
 	}
 	var b strings.Builder
-	b.WriteString("  " + section("服务端 · "+inst.Name) + "\n")
+	b.WriteString("  " + section(T("Server: ", "服务端：")+inst.Name) + "\n")
 	b.WriteString(kvBlock([][2]string{
-		{"状态", statusText(a, s.id)},
-		{"接口", inst.Interface},
-		{"服务端口", fmt.Sprintf("%d/tcp  HTTPS（鉴权 + 配置下发）", sc.APIPort)},
-		{"WireGuard", fmt.Sprintf("%d/udp  网段 %s  服务端地址 %s  MTU %d", sc.WGPort, sc.Subnet, srvIP, sc.MTU)},
+		{T("Status", "状态"), statusText(a, s.id)},
+		{T("Interface", "接口"), inst.Interface},
+		{T("Service port", "服务端口"), fmt.Sprintf(T("%d/tcp  HTTPS (authentication + config distribution)", "%d/tcp  HTTPS（鉴权 + 配置下发）"), sc.APIPort)},
+		{"WireGuard", fmt.Sprintf(T("%d/udp  subnet %s  server address %s  MTU %d", "%d/udp  网段 %s  服务端地址 %s  MTU %d"), sc.WGPort, sc.Subnet, srvIP, sc.MTU)},
 		{"Xray", xrayServerDesc(sc)},
-		{"接入令牌", sAccent.Render(sc.Token)},
-		{"证书指纹", sc.Fingerprint},
-		{"WG 公钥", sc.PublicKey},
-		{"自动启动", yesNo(inst.AutoStart)},
+		{T("Access token", "接入令牌"), sAccent.Render(sc.Token)},
+		{T("Cert fingerprint", "证书指纹"), sc.Fingerprint},
+		{T("WG public key", "WG 公钥"), sc.PublicKey},
+		{T("Auto-start", "自动启动"), yesNo(inst.AutoStart)},
 	}))
-	b.WriteString("\n\n  " + section(fmt.Sprintf("客户端 (%d)", len(sc.Peers))) + "\n")
+	b.WriteString("\n\n  " + section(fmt.Sprintf(T("Clients (%d)", "客户端 (%d)"), len(sc.Peers))) + "\n")
 	if len(sc.Peers) == 0 {
-		b.WriteString(sDim.Render("     暂无客户端。按 i 查看接入信息，在另一台机器上新建客户端实例并填写。"))
+		b.WriteString(sDim.Render(T("     No clients yet. Press i for the join info, then create a client instance on the other machine.",
+			"     暂无客户端。按 i 查看接入信息，在另一台机器上新建客户端实例并填写。")))
 		return b.String()
 	}
-	b.WriteString(sDim.Render("     "+cell("名称", 22)+"  "+cell("VPN 地址", 15)+"  "+cell("最近握手", 12)+"  "+cell("接收 / 发送", 22)+"  端点") + "\n")
+	b.WriteString(sDim.Render("     "+cell(T("Name", "名称"), 22)+"  "+cell(T("VPN address", "VPN 地址"), 15)+"  "+
+		cell(T("Handshake", "最近握手"), 12)+"  "+cell(T("Rx / Tx", "接收 / 发送"), 22)+"  "+T("Endpoint", "端点")) + "\n")
 	if s.cursor >= len(sc.Peers) {
 		s.cursor = len(sc.Peers) - 1
 	}
 	for i, p := range sc.Peers {
-		cur := "   "
 		name := cell(p.Name, 22)
 		if i == s.cursor {
-			cur = sAccent.Render(" ▸ ")
 			name = sSel.Render(name)
 		}
-		hs, traffic, ep := "—", "—", sDim.Render("上次注册自 "+p.RemoteAddr)
+		hs, traffic, ep := cell("-", 12), "-", sDim.Render(T("last registered from ", "上次注册自 ")+p.RemoteAddr)
 		if st, ok := s.stats[p.PublicKey]; ok {
-			hs = ago(st.LatestHandshake)
+			hs = cell(ago(st.LatestHandshake), 12)
 			if !st.LatestHandshake.IsZero() && time.Since(st.LatestHandshake) < 3*time.Minute {
-				hs = sOK.Render(cell(hs, 12))
-			} else {
-				hs = cell(hs, 12)
+				hs = sOK.Render(hs)
 			}
 			traffic = humanBytes(st.RxBytes) + " / " + humanBytes(st.TxBytes)
 			if st.Endpoint != "" {
 				ep = st.Endpoint
 			}
-		} else {
-			hs = cell(hs, 12)
 		}
-		b.WriteString(cur + "  " + name + "  " + cell(p.IP, 15) + "  " + hs + "  " + cell(traffic, 22) + "  " + ep + "\n")
+		b.WriteString(cursor(i == s.cursor) + "  " + name + "  " + cell(p.IP, 15) + "  " + hs + "  " + cell(traffic, 22) + "  " + ep + "\n")
 	}
 	return b.String()
 }
@@ -180,28 +192,36 @@ func (s *serverScreen) View(a *App) string {
 func accessInfo(inst *config.Instance) string {
 	sc := inst.Server
 	var b strings.Builder
-	b.WriteString("在客户端机器上运行 Advanced-WG，按 c 新建客户端实例，填写以下信息：\n\n")
-	fmt.Fprintf(&b, "  服务器地址   本机的公网 IP 或域名（本机地址：%s）\n", strings.Join(core.LocalAddresses(), ", "))
-	fmt.Fprintf(&b, "  服务端口     %d\n", sc.APIPort)
-	fmt.Fprintf(&b, "  接入令牌     %s\n", sc.Token)
-	fmt.Fprintf(&b, "  证书指纹     %s\n", sc.Fingerprint)
-	b.WriteString("               （可选；留空时客户端首次连接会自动信任并固定该指纹）\n\n")
-	b.WriteString("防火墙 / 安全组需要放行：\n\n")
-	fmt.Fprintf(&b, "  TCP %d   配置下发服务\n", sc.APIPort)
-	fmt.Fprintf(&b, "  UDP %d   WireGuard（直连方式）\n", sc.WGPort)
+	b.WriteString(T("On the client machine, run Advanced-WG, press c to create a client instance and enter:\n\n",
+		"在客户端机器上运行 Advanced-WG，按 c 新建客户端实例，填写以下信息：\n\n"))
+	fmt.Fprintf(&b, T("  Server address   this host's public IP or domain (local addresses: %s)\n",
+		"  服务器地址   本机的公网 IP 或域名（本机地址：%s）\n"), strings.Join(core.LocalAddresses(), ", "))
+	fmt.Fprintf(&b, T("  Service port     %d\n", "  服务端口     %d\n"), sc.APIPort)
+	fmt.Fprintf(&b, T("  Access token     %s\n", "  接入令牌     %s\n"), sc.Token)
+	fmt.Fprintf(&b, T("  Cert fingerprint %s\n", "  证书指纹     %s\n"), sc.Fingerprint)
+	b.WriteString(T("                   (optional; if left empty the client trusts and pins it on first connect)\n\n",
+		"               （可选；留空时客户端首次连接会自动信任并固定该指纹）\n\n"))
+	b.WriteString(T("Open these ports in the firewall / security group:\n\n", "防火墙 / 安全组需要放行：\n\n"))
+	fmt.Fprintf(&b, T("  TCP %d   config service\n", "  TCP %d   配置下发服务\n"), sc.APIPort)
+	fmt.Fprintf(&b, T("  UDP %d   WireGuard (direct mode)\n", "  UDP %d   WireGuard（直连方式）\n"), sc.WGPort)
 	if sc.XrayEnabled {
-		fmt.Fprintf(&b, "  TCP %d   Xray（Xray 代理方式）\n", sc.XrayPort)
+		fmt.Fprintf(&b, T("  TCP %d   Xray (Xray mode)\n", "  TCP %d   Xray（Xray 代理方式）\n"), sc.XrayPort)
 	}
-	b.WriteString("\n说明：\n")
-	b.WriteString("  · 客户端只上传自己的 WireGuard 公钥，私钥不会离开客户端机器。\n")
-	b.WriteString("  · 服务端自动为每个客户端分配 VPN 地址并生成预共享密钥 (PSK)。\n")
-	b.WriteString("  · 网络受限时，客户端选择「Xray 代理」方式：WireGuard 的 UDP 流量经本地\n")
-	b.WriteString("    dokodemo-door 进入 Xray，通过 VLESS(+REALITY) 隧道（可经节点库中的代理链）\n")
-	b.WriteString("    到达本机 Xray，再转发到本机 WireGuard 端口。\n")
+	b.WriteString(T("\nNotes:\n", "\n说明：\n"))
+	b.WriteString(T("  - Clients only upload their WireGuard public key; private keys never leave the client.\n",
+		"  - 客户端只上传自己的 WireGuard 公钥，私钥不会离开客户端机器。\n"))
+	b.WriteString(T("  - The server assigns each client a VPN address and a preshared key (PSK).\n",
+		"  - 服务端自动为每个客户端分配 VPN 地址并生成预共享密钥 (PSK)。\n"))
+	b.WriteString(T("  - On networks where UDP is throttled (QoS) or unreliable, clients can use the Xray mode:\n"+
+		"    WireGuard UDP goes into a local dokodemo-door, is carried over an encrypted VLESS(+REALITY)\n"+
+		"    TCP tunnel (optionally through relay nodes) to this host's Xray, then to the local WireGuard port.\n",
+		"  - 在 UDP 被限速 (QoS) 或不稳定的网络中，客户端可选择「Xray 代理」方式：WireGuard 的 UDP 流量\n"+
+			"    进入本地 dokodemo-door，经加密的 VLESS(+REALITY) TCP 隧道（可经中转节点）到达本机 Xray，\n"+
+			"    再转发到本机 WireGuard 端口。\n"))
 	return b.String()
 }
 
-// ---------------------------------------------------------------- 服务端表单
+// ---------------------------------------------------------------- server form
 
 func serverForm(a *App, existing *config.Instance) *form {
 	isNew := existing == nil
@@ -220,37 +240,48 @@ func serverForm(a *App, existing *config.Instance) *form {
 	xrayOn := func(f *form) bool { return f.flag("xray") }
 	reality := func(f *form) bool { return f.flag("xray") && f.choice("xray_sec") == "reality" }
 
-	f := &form{title: "新建服务端"}
+	f := &form{title: T("New server", "新建服务端")}
 	if !isNew {
-		f.title = "编辑服务端 · " + inst.Name
-		f.note = "修改端口、网段、Xray 等参数后，需要重启实例才能生效。"
+		f.title = T("Edit server: ", "编辑服务端：") + inst.Name
+		f.note = T("Changes to ports, subnet or Xray take effect after the instance is restarted.",
+			"修改端口、网段、Xray 等参数后，需要重启实例才能生效。")
 	} else {
-		f.note = "WireGuard 密钥、TLS 证书、REALITY 密钥与接入令牌已自动生成。"
+		f.note = T("WireGuard keys, TLS certificate, REALITY keys and the access token have been generated automatically.",
+			"WireGuard 密钥、TLS 证书、REALITY 密钥与接入令牌已自动生成。")
 	}
 	f.fields = []*field{
-		textF("name", "实例名称", inst.Name, "用于识别该实例的名称"),
-		textF("iface", "WG 接口名", inst.Interface, "WireGuard 接口/隧道名称：字母数字及 _=+.-，最长 15 字符"),
-		numF("api_port", "服务端口", sc.APIPort, "本程序的鉴权/配置下发端口（TCP，HTTPS 自签名证书 + 指纹固定）"),
-		numF("wg_port", "WireGuard 端口", sc.WGPort, "WireGuard 监听端口（UDP）"),
-		textF("subnet", "VPN 网段", sc.Subnet, "服务端使用网段内第一个地址，客户端从第二个地址开始自动分配，如 10.66.0.0/24"),
-		numF("mtu", "MTU", sc.MTU, "WireGuard 接口 MTU，默认 1420"),
-		toggleF("xray", "启用 Xray", sc.XrayEnabled, "开启后客户端可选择通过 Xray (VLESS) 隧道连接，用于穿越复杂网络环境"),
-		numF("xray_port", "Xray 端口", sc.XrayPort, "Xray VLESS 入站监听端口（TCP）。使用 REALITY 时建议 443").when(xrayOn),
-		selectF("xray_sec", "Xray 安全层", []option{{"reality", "REALITY（推荐）"}, {"none", "无（仅测试）"}}, sc.XraySecurity,
-			"REALITY 无需证书即可伪装成目标网站的 TLS 流量").when(xrayOn),
-		textF("reality_dest", "REALITY 目标", sc.RealityDest, "伪装目标 host:port，需为支持 TLS1.3 + H2 的境外网站，如 www.microsoft.com:443").when(reality),
-		textF("reality_sni", "REALITY SNI", sc.RealitySNI, "目标网站证书中包含的域名，通常与目标 host 相同").when(reality),
-		toggleF("autostart", "自动启动", inst.AutoStart, "程序启动时（TUI 或 daemon 模式）自动启动该实例"),
+		textF("name", T("Name", "实例名称"), inst.Name, T("A name to identify this instance", "用于识别该实例的名称")),
+		textF("iface", T("WG interface", "WG 接口名"), inst.Interface, T("WireGuard interface/tunnel name: letters, digits and _=+.-, at most 15 characters",
+			"WireGuard 接口/隧道名称：字母数字及 _=+.-，最长 15 字符")),
+		numF("api_port", T("Service port", "服务端口"), sc.APIPort, T("This program's authentication / config service port (TCP, HTTPS with a self-signed certificate + fingerprint pinning)",
+			"本程序的鉴权/配置下发端口（TCP，HTTPS 自签名证书 + 指纹固定）")),
+		numF("wg_port", T("WireGuard port", "WireGuard 端口"), sc.WGPort, T("WireGuard listen port (UDP)", "WireGuard 监听端口（UDP）")),
+		textF("subnet", T("VPN subnet", "VPN 网段"), sc.Subnet, T("The server takes the first address; clients are assigned from the second one on, e.g. 10.66.0.0/24",
+			"服务端使用网段内第一个地址，客户端从第二个地址开始自动分配，如 10.66.0.0/24")),
+		numF("mtu", "MTU", sc.MTU, T("WireGuard interface MTU, default 1420", "WireGuard 接口 MTU，默认 1420")),
+		toggleF("xray", T("Enable Xray", "启用 Xray"), sc.XrayEnabled, T("Lets clients carry WireGuard over an encrypted Xray (VLESS) TCP tunnel, for networks where UDP is throttled or unreliable",
+			"开启后客户端可通过加密的 Xray (VLESS) TCP 隧道承载 WireGuard，适用于 UDP 被限速或不稳定的网络")),
+		numF("xray_port", T("Xray port", "Xray 端口"), sc.XrayPort, T("Xray VLESS inbound port (TCP). 443 is recommended with REALITY",
+			"Xray VLESS 入站监听端口（TCP）。使用 REALITY 时建议 443")).when(xrayOn),
+		selectF("xray_sec", T("Xray security", "Xray 安全层"), []option{{"reality", T("REALITY (recommended)", "REALITY（推荐）")}, {"none", T("none (testing only)", "无（仅测试）")}},
+			sc.XraySecurity, T("REALITY provides TLS 1.3 encryption without needing a certificate", "REALITY 无需证书即可提供 TLS 1.3 加密")).when(xrayOn),
+		textF("reality_dest", T("REALITY target", "REALITY 目标"), sc.RealityDest, T("host:port of a site supporting TLS 1.3 + H2, used for the REALITY handshake, e.g. www.microsoft.com:443",
+			"支持 TLS1.3 + H2 的站点 host:port，用于 REALITY 握手，如 www.microsoft.com:443")).when(reality),
+		textF("reality_sni", "REALITY SNI", sc.RealitySNI, T("A domain from the target site's certificate, usually the same as the target host",
+			"目标网站证书中包含的域名，通常与目标 host 相同")).when(reality),
+		toggleF("autostart", T("Auto-start", "自动启动"), inst.AutoStart, T("Start this instance when the program starts (TUI or daemon mode)",
+			"程序启动时（TUI 或 daemon 模式）自动启动该实例")),
 	}
 	id := inst.ID
 	f.submit = func(a *App, f *form) (tea.Cmd, error) {
 		name := f.str("name")
 		if name == "" {
-			return nil, errors.New("实例名称不能为空")
+			return nil, errors.New(T("name must not be empty", "实例名称不能为空"))
 		}
 		iface := f.str("iface")
 		if !wg.ValidInterfaceName(iface) {
-			return nil, errors.New("WG 接口名无效：仅限字母数字及 _=+.-，最长 15 字符")
+			return nil, errors.New(T("invalid interface name: letters, digits and _=+.- only, at most 15 characters",
+				"WG 接口名无效：仅限字母数字及 _=+.-，最长 15 字符"))
 		}
 		apiPort, err := f.port("api_port")
 		if err != nil {
@@ -278,30 +309,30 @@ func serverForm(a *App, existing *config.Instance) *form {
 				return nil, err
 			}
 			if xrayPort == apiPort {
-				return nil, errors.New("Xray 端口与服务端口冲突（都是 TCP）")
+				return nil, errors.New(T("Xray port conflicts with the service port (both TCP)", "Xray 端口与服务端口冲突（都是 TCP）"))
 			}
 		}
 		sec := f.choice("xray_sec")
 		dest, sni := f.str("reality_dest"), f.str("reality_sni")
 		if xrayOn && sec == "reality" {
 			if !strings.Contains(dest, ":") {
-				return nil, errors.New("REALITY 目标需为 host:port 格式，如 www.microsoft.com:443")
+				return nil, errors.New(T("REALITY target must be host:port, e.g. www.microsoft.com:443", "REALITY 目标需为 host:port 格式，如 www.microsoft.com:443"))
 			}
 			if sni == "" {
-				return nil, errors.New("REALITY SNI 不能为空")
+				return nil, errors.New(T("REALITY SNI must not be empty", "REALITY SNI 不能为空"))
 			}
 		}
 
 		err = a.eng.Store.Update(func(d *config.Data) error {
 			if d.InterfaceInUse(iface, id) {
-				return fmt.Errorf("接口名 %s 已被其它实例使用", iface)
+				return fmt.Errorf(T("interface name %s is already used by another instance", "接口名 %s 已被其它实例使用"), iface)
 			}
 			for _, o := range d.Instances {
 				if o.ID == id || o.Server == nil {
 					continue
 				}
 				if o.Server.APIPort == apiPort || o.Server.WGPort == wgPort || (xrayOn && o.Server.XrayEnabled && o.Server.XrayPort == xrayPort) {
-					return fmt.Errorf("端口与服务端实例「%s」冲突", o.Name)
+					return fmt.Errorf(T("ports conflict with server instance %q", "端口与服务端实例「%s」冲突"), o.Name)
 				}
 			}
 			target := d.Instance(id)
@@ -312,7 +343,8 @@ func serverForm(a *App, existing *config.Instance) *form {
 			t := target.Server
 			if len(t.Peers) > 0 && t.Subnet != pfx.String() {
 				if old, err := netip.ParsePrefix(t.Subnet); err != nil || old.Masked() != pfx {
-					return errors.New("已有客户端时不能修改网段，请先移除所有客户端")
+					return errors.New(T("the subnet cannot be changed while clients exist; remove all clients first",
+						"已有客户端时不能修改网段，请先移除所有客户端"))
 				}
 			}
 			target.Name, target.Interface, target.AutoStart = name, iface, f.flag("autostart")
@@ -325,13 +357,13 @@ func serverForm(a *App, existing *config.Instance) *form {
 			return nil, err
 		}
 		if isNew {
-			a.Flash("已创建服务端实例 " + name + "，按 s 启动")
+			a.Flash(fmt.Sprintf(T("server instance %s created, press s to start it", "已创建服务端实例 %s，按 s 启动"), name))
 			return a.Replace(&serverScreen{id: id}), nil
 		}
 		a.Pop()
-		msg := "已保存"
+		msg := T("saved", "已保存")
 		if a.eng.IsRunning(id) {
-			msg += "（实例运行中，按 s 停止后再启动以应用修改）"
+			msg += T(" (instance is running: stop and start it with s to apply)", "（实例运行中，按 s 停止后再启动以应用修改）")
 		}
 		a.Flash(msg)
 		return nil, nil

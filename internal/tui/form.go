@@ -101,7 +101,7 @@ func multiF(key, label string, o []option, picked []string, help string) *field 
 	return &field{key: key, label: label, help: help, kind: fMulti, opts: o, picked: valid}
 }
 
-// form 通用表单页面。
+// form is a generic form screen.
 type form struct {
 	title  string
 	note   string
@@ -114,7 +114,8 @@ type form struct {
 func (f *form) Title() string { return f.title }
 
 func (f *form) Help() string {
-	return keys("tab/↑↓", "切换字段", "←→/空格", "选择", "enter", "下一项/提交", "ctrl+s", "保存", "esc", "取消")
+	return keys("tab/up/down", T("field", "切换字段"), "left/right/space", T("choose", "选择"),
+		"enter", T("next/submit", "下一项/提交"), "ctrl+s", T("save", "保存"), "esc", T("cancel", "取消"))
 }
 
 func (f *form) Init(a *App) tea.Cmd {
@@ -193,7 +194,7 @@ func (f *form) port(key string) (int, error) {
 	fl := f.get(key)
 	v, err := strconv.Atoi(strings.TrimSpace(fl.input.Value()))
 	if err != nil || v < 1 || v > 65535 {
-		return 0, fmt.Errorf("「%s」需为 1-65535 之间的端口号", fl.label)
+		return 0, fmt.Errorf(T("%q must be a port number between 1 and 65535", "「%s」需为 1-65535 之间的端口号"), fl.label)
 	}
 	return v, nil
 }
@@ -206,7 +207,7 @@ func (f *form) intIn(key string, lo, hi int) (int, error) {
 	}
 	v, err := strconv.Atoi(s)
 	if err != nil || v < lo || v > hi {
-		return 0, fmt.Errorf("「%s」需为 %d-%d 之间的整数", fl.label, lo, hi)
+		return 0, fmt.Errorf(T("%q must be an integer between %d and %d", "「%s」需为 %d-%d 之间的整数"), fl.label, lo, hi)
 	}
 	return v, nil
 }
@@ -303,7 +304,7 @@ func (fl *field) render(focused bool, width int) string {
 	case fText, fNumber:
 		fl.input.Width = width
 		if !focused && fl.input.Value() == "" && fl.input.Placeholder == "" {
-			return sDim.Render("（空）")
+			return sDim.Render(T("(empty)", "（空）"))
 		}
 		return fl.input.View()
 	case fSelect:
@@ -313,7 +314,7 @@ func (fl *field) render(focused bool, width int) string {
 		var parts []string
 		for i, o := range fl.opts {
 			if i == fl.sel {
-				parts = append(parts, sSel.Render("◂ "+o.Label+" ▸"))
+				parts = append(parts, sSel.Render("< "+o.Label+" >"))
 			} else {
 				parts = append(parts, sDim.Render(o.Label))
 			}
@@ -321,16 +322,17 @@ func (fl *field) render(focused bool, width int) string {
 		return strings.Join(parts, "  ")
 	case fToggle:
 		if fl.on {
-			return sOK.Render("[✓] 是")
+			return sOK.Render("[x] " + T("Yes", "是"))
 		}
-		return sDim.Render("[ ] 否")
+		return sDim.Render("[ ] " + T("No", "否"))
 	case fMulti:
 		if len(fl.opts) == 0 {
-			return sDim.Render("（节点库为空：请先在主界面进入「Xray 节点库」添加节点）")
+			return sDim.Render(T("(node library is empty: add relay nodes under \"Xray Nodes\" on the main screen first)",
+				"（节点库为空：请先在主界面进入「Xray 节点库」添加节点）"))
 		}
 		if !focused {
 			if len(fl.picked) == 0 {
-				return sDim.Render("（不使用，直连服务端）")
+				return sDim.Render(T("(none - Xray connects to the server directly)", "（不使用，直连服务端）"))
 			}
 			var names []string
 			for _, p := range fl.picked {
@@ -340,14 +342,10 @@ func (fl *field) render(focused bool, width int) string {
 					}
 				}
 			}
-			return "本机 → " + strings.Join(names, " → ") + " → 服务端"
+			return T("this host", "本机") + " " + arrow + " " + strings.Join(names, " "+arrow+" ") + " " + arrow + " " + T("server", "服务端")
 		}
 		var lines []string
 		for i, o := range fl.opts {
-			cur := "  "
-			if i == fl.ocur {
-				cur = sAccent.Render("› ")
-			}
 			mark := sDim.Render("[ ]")
 			if idx := slices.Index(fl.picked, o.Value); idx >= 0 {
 				mark = sOK.Render(fmt.Sprintf("[%d]", idx+1))
@@ -356,7 +354,7 @@ func (fl *field) render(focused bool, width int) string {
 			if i == fl.ocur {
 				label = sSel.Render(label)
 			}
-			lines = append(lines, cur+mark+" "+label)
+			lines = append(lines, strings.TrimLeft(cursor(i == fl.ocur), " ")+mark+" "+label)
 		}
 		return strings.Join(lines, "\n")
 	}
@@ -364,7 +362,12 @@ func (fl *field) render(focused bool, width int) string {
 }
 
 func (f *form) View(a *App) string {
-	const lw = 16
+	lw := 18
+	for _, fl := range f.fields {
+		if w := runewidth.StringWidth(fl.label); w+1 > lw {
+			lw = w + 1
+		}
+	}
 	width := a.w - lw - 8
 	if width < 20 {
 		width = 20
@@ -387,27 +390,25 @@ func (f *form) View(a *App) string {
 		if focused {
 			focusLine = len(lines)
 		}
-		marker := "  "
 		lbl := sLabel.Render(runewidth.FillRight(fl.label, lw))
 		if focused {
-			marker = sAccent.Render("▸ ")
 			lbl = sSel.Render(runewidth.FillRight(fl.label, lw))
 		}
 		vl := strings.Split(fl.render(focused, width), "\n")
-		lines = append(lines, marker+lbl+" "+vl[0])
+		lines = append(lines, cursor(focused)+lbl+" "+vl[0])
 		for _, v := range vl[1:] {
-			lines = append(lines, strings.Repeat(" ", lw+3)+v)
+			lines = append(lines, strings.Repeat(" ", lw+4)+v)
 		}
 	}
 
 	foot := []string{""}
 	if h := f.fields[f.focus].help; h != "" {
-		for _, l := range strings.Split(wrap("ℹ "+h, a.w-6), "\n") {
+		for _, l := range strings.Split(wrap(T("Tip: ", "提示：")+h, a.w-6), "\n") {
 			foot = append(foot, "  "+sDim.Render(l))
 		}
 	}
 	if f.err != "" {
-		for _, l := range strings.Split(wrap("✗ "+f.err, a.w-6), "\n") {
+		for _, l := range strings.Split(wrap(T("Error: ", "错误：")+f.err, a.w-6), "\n") {
 			foot = append(foot, "  "+sErr.Render(l))
 		}
 	}

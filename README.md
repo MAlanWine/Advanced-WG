@@ -1,69 +1,102 @@
 # Advanced-WG
 
-带 TUI 的 WireGuard 组网 + Xray 代理服务管理程序（Go，Windows / macOS / Linux）。
+English | [简体中文](README.zh-CN.md)
 
-- **服务端实例**：一个程序服务端口（HTTPS，鉴权 + 配置下发）、一个 WireGuard 端口、一个 Xray (VLESS + REALITY) 端口。自动分配 VPN 地址、生成 PSK、热更新 peer。
-- **客户端实例**：填写服务器地址、服务端口和接入令牌即可获取配置；可选择**直连**或 **Xray 代理**方式连接，Xray 方式下可经节点库中的节点组成**代理链**。
-- **Xray 节点库**：导入分享链接（vless / vmess / trojan / ss / socks / http）、订阅、手动添加；可测延迟、导出分享链接。
-- WireGuard 与 Xray 的配置文件全部由本程序生成和维护。
+A cross-platform (Windows / macOS / Linux) terminal UI for building **private WireGuard networks between machines you administer**, with an optional **Xray transport** that carries WireGuard over an encrypted TCP connection when UDP is throttled, deprioritized or unreliable on the path.
 
-## 工作原理
+The goal is a **secure, private operations network for your servers**: put SSH, RDP, databases, admin panels and monitoring on a private VPN subnet instead of exposing them to the public internet, and keep that network usable even across carrier networks that apply aggressive QoS to UDP.
+
+## Use case
+
+**Secure remote operations across sites.** You run servers in a data center, a cloud region and an office, and want one private network between them for administration:
+
+- Management services (SSH, RDP, database ports, dashboards) listen **only on the VPN address**, never on a public IP.
+- Every machine authenticates with WireGuard keys; nothing on the private network is reachable without them.
+- New machines join with a one-time access token. The server assigns addresses automatically; private keys never leave the machine that generated them.
+
+**Staying connected when UDP is penalized.** WireGuard is UDP-only. Many ISPs, mobile carriers and enterprise networks rate-limit, deprioritize or drop UDP traffic (QoS), which makes plain WireGuard links slow or unstable between sites. Advanced-WG can switch a link to the **Xray transport**:
+
+- **UDP over TCP** - WireGuard packets are carried inside an XTLS/VLESS TCP stream, so the link is treated like ordinary TCP traffic instead of UDP that gets throttled.
+- **Encryption and traffic obfuscation** - the TCP stream is protected with REALITY (TLS 1.3), so the tunnel looks like a normal TLS session rather than an identifiable VPN protocol that some networks deprioritize. WireGuard's own encryption still runs end to end inside it.
+- **Relay hops** - the TCP stream can be routed through relay nodes you control (for example a jump host in another region, or a company egress gateway) when the direct path between two sites is poor.
+
+> **Responsible use.** Advanced-WG is meant for connecting and administering systems that you own or are authorized to manage. You are responsible for complying with the laws, regulations and network policies that apply to you and to the networks you use.
+
+## Features
+
+- **Server instances** - three ports: the Advanced-WG service port (HTTPS; authentication + config distribution), the WireGuard port, and the Xray (VLESS + REALITY) port. Automatic address allocation, per-client preshared keys, live peer updates without restarting the interface.
+- **Client instances** - enter the server address, service port and access token to obtain the configuration; connect **directly** or through the **Xray transport**, optionally via a chain of relay nodes.
+- **Xray node library** - import share links (vless / vmess / trojan / ss / socks / http) or subscriptions, add nodes manually, test latency, export share links. Nodes serve as relay hops or saved Xray server profiles.
+- All WireGuard and Xray configuration files are generated and maintained by the program.
+- Bilingual UI (English default, Simplified Chinese), headless `daemon` mode for system services.
+
+## How it works
 
 ```
-直连:     客户端 WG ──UDP──────────────────────────────────────────▶ 服务端 WG :51820
+Direct:  client WireGuard --UDP-------------------------------------------------> server WireGuard :51820
 
-Xray:     客户端 WG ─▶ 127.0.0.1:51821/udp (dokodemo-door)
-                         └─ Xray ─VLESS+REALITY─▶ [节点1] ─▶ [节点2] ─▶ 服务端 Xray :8443
-                                                                   └─ freedom(redirect 127.0.0.1:51820) ─▶ 服务端 WG
+Xray:    client WireGuard --> 127.0.0.1:51821/udp (dokodemo-door)
+                                 |
+                                 +-- Xray --VLESS over TCP + REALITY--> [relay 1] --> [relay 2] --> server Xray :8443
+                                                                                         |
+                                                    freedom (redirect 127.0.0.1:51820) --+--> server WireGuard
 ```
 
-- 服务端 Xray 出站使用 `freedom` 的 `redirect` 固定指向本机 WG 端口，不会成为开放代理。
-- 代理链通过 `sockopt.dialerProxy` 串联；经由 Xray 时客户端 MTU 自动降为 1280。
-- 配置下发使用自签名 TLS 证书 + **证书指纹固定**（客户端可填写指纹；留空则首次连接时信任并记录，TOFU）。
-- 客户端只上传 WG **公钥**，私钥不会离开本机；令牌校验为常量时间比较，鉴权失败 1 分钟 5 次封禁 5 分钟。
-- 客户端选 Xray 方式且配置了代理链时，**获取配置的请求也会经代理链发出**（临时启动一个本地 SOCKS5 → 代理链的 xray）。
+- The server's Xray outbound is a `freedom` redirect **pinned to the local WireGuard port**, plus a `finalRules` entry that allows only UDP to `127.0.0.1:<wg port>`. It cannot be used as a general-purpose proxy.
+- Relay hops are chained with `sockopt.dialerProxy`. In Xray mode the client MTU is lowered to 1280 automatically.
+- When a client uses Xray mode with relay nodes, **the config request itself also goes through the chain** (a temporary local SOCKS5 -> chain xray is started for it).
 
-## 依赖
+## Security model
 
-| 平台 | WireGuard | Xray |
+- The config service uses a self-signed TLS certificate with **certificate pinning**: clients can enter the fingerprint shown on the server; if left empty, the first connection is trusted and the fingerprint is pinned (TOFU). A later mismatch is refused.
+- Clients send only their WireGuard **public key**; private keys never leave the client.
+- Access tokens are compared in constant time; 5 failed attempts within a minute block the source IP for 5 minutes. Regenerating a token does not affect already-registered clients.
+- Each client gets its own WireGuard preshared key. Removing a client on the server takes effect immediately.
+- `state.json` (which contains private keys) and all generated configs are written with mode 0600.
+
+## Requirements
+
+| Platform | WireGuard | Xray (only for Xray mode) |
 |---|---|---|
-| Windows | [WireGuard for Windows](https://www.wireguard.com/install/)（使用 `wireguard.exe /installtunnelservice` 与 `wg.exe`） | [Xray-core](https://github.com/XTLS/Xray-core/releases) |
-| Linux | `wireguard-tools`（`wg-quick`、`wg`） | 同上 |
-| macOS | `brew install wireguard-tools`（需要 Homebrew 的 bash ≥ 4） | 同上 |
+| Windows | [WireGuard for Windows](https://www.wireguard.com/install/) (`wireguard.exe /installtunnelservice`, `wg.exe`) | [Xray-core](https://github.com/XTLS/Xray-core/releases) |
+| Linux | `wireguard-tools` (`wg-quick`, `wg`) | same |
+| macOS | `brew install wireguard-tools` (needs Homebrew bash >= 4) | same |
 
-xray 的查找顺序：设置中指定的路径 → PATH → 本程序所在目录 → `数据目录/bin`。只用直连方式时不需要 xray。
+xray is looked up in: the path set in Settings, `PATH`, the directory of this program, then `<data dir>/bin`.
 
-管理 WireGuard 接口需要**管理员（Windows）/ root（Linux、macOS）**权限。
+Managing WireGuard interfaces requires **Administrator (Windows) or root (Linux/macOS)**.
 
-## 使用
+## Usage
 
 ```sh
-advanced-wg                     # 打开 TUI
-advanced-wg daemon [实例名…]    # 无界面运行（默认启动所有“自动启动”实例），适合做成系统服务
-advanced-wg list                # 列出实例
-advanced-wg --data <目录> ...   # 指定数据目录（也可用环境变量 ADVANCED_WG_HOME）
+advanced-wg                      # open the TUI
+advanced-wg daemon [name...]     # headless: start instances (default: all auto-start ones); for system services
+advanced-wg list                 # list instances
+advanced-wg --data DIR ...       # use another data directory (or env ADVANCED_WG_HOME)
+advanced-wg --lang zh ...        # UI language: en | zh (or env ADVANCED_WG_LANG; press L in the TUI)
 ```
 
-默认数据目录：Windows `%AppData%\advanced-wg`，Linux `~/.config/advanced-wg`，macOS `~/Library/Application Support/advanced-wg`。
-`state.json` 含私钥，权限为 0600；生成的配置位于 `wg/`、`xray/` 子目录。
+Default data directory: Windows `%AppData%\advanced-wg`, Linux `~/.config/advanced-wg`, macOS `~/Library/Application Support/advanced-wg`. Generated configs live in its `wg/` and `xray/` subdirectories.
 
-### 典型流程
+### Typical workflow
 
-1. **服务端机器**：`n` 新建服务端 → 保存 → `s` 启动 → `i` 查看接入信息（令牌、指纹、需放行的端口）。
-2. **客户端机器**：`c` 新建客户端 → 填服务器地址、服务端口、令牌（指纹可选）→ 保存后自动获取配置 → `s` 连接。
-3. 网络受限时：在主界面 `x` 进入节点库导入机场/加速节点，然后在客户端里把连接方式改为「Xray 代理」并选择代理链（或在详情页按 `m` 快速切换）。
+1. **Server machine**: press `n` to create a server, save, press `s` to start it, then `i` for the join info (token, fingerprint, ports to open).
+2. **Client machine**: press `c` to create a client, enter the server address, service port and token (fingerprint optional). It fetches its config on save; press `s` to connect.
+3. **If UDP is throttled on the path**: switch the client to "Xray tunnel" (`m` on the client page). Optionally add relay nodes under `x` (Xray Nodes) and select them as the client's relay chain.
 
-### 快捷键
+### Keys
 
-| 页面 | 按键 |
+| Screen | Keys |
 |---|---|
-| 主界面 | `↑↓` 选择 · `enter` 打开 · `n` 新建服务端 · `c` 新建客户端 · `s` 启停 · `d` 删除 · `x` 节点库 · `q` 退出 |
-| 服务端 | `s` 启停 · `e` 编辑 · `i` 接入信息 · `t` 重置令牌 · `x` 移除客户端 · `l` 日志 |
-| 客户端 | `s` 连接/断开 · `f` 获取配置 · `m` 切换直连/Xray · `e` 编辑 · `l` 日志 |
-| 节点库 | `a` 导入链接 · `u` 订阅 · `n` 手动添加 · `e` 编辑 · `v` 分享链接 · `t` 测延迟 · `d` 删除 |
-| 表单 | `tab/↑↓` 切换字段 · `←→/空格` 选择 · `ctrl+s` 保存 · `esc` 取消 |
+| Home | `up/down` select, `enter` open, `n` new server, `c` new client, `s` start/stop, `d` delete, `x` nodes, `L` language, `q` quit |
+| Server | `s` start/stop, `e` edit, `i` join info, `t` new token, `x` remove client, `l` log |
+| Client | `s` connect/disconnect, `f` fetch config, `m` direct/Xray, `e` edit, `l` log |
+| Nodes | `a` import links, `u` subscription, `n` add, `e` edit, `v` share link, `t` latency, `d` delete |
+| Forms | `tab/up/down` field, `left/right/space` choose, `ctrl+s` save, `esc` cancel |
 
-### 作为系统服务（示例：Linux systemd）
+The UI uses plain ASCII for all decorations (no emoji or width-ambiguous symbols) so it renders consistently on legacy Windows consoles and CJK-locale terminals.
+
+### Running as a service (example: systemd)
 
 ```ini
 [Unit]
@@ -78,27 +111,34 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-## 说明与限制
+## Notes and limitations
 
-- 实例的运行生命周期跟随本程序进程：退出 TUI 会停止所有实例（会先确认）。需要常驻请用 `daemon` 模式。
-- xray 进程意外退出会自动重启。
-- 服务端默认不开启 IP 转发，客户端之间互访需要自行开启（Linux `net.ipv4.ip_forward=1`）。
-- 仅支持 IPv4 VPN 网段。
+- Instances live as long as the program: quitting the TUI stops them (after confirmation). Use `daemon` mode for always-on hosts.
+- A crashed xray process is restarted automatically.
+- IP forwarding is not enabled on the server; for client-to-client traffic enable it yourself (Linux: `net.ipv4.ip_forward=1`).
+- IPv4 VPN subnets only.
+- Recent Xray versions block loopback/private destinations in `freedom` by default; the generated server config adds the narrow `finalRules` allowance described above.
 
-## 构建
+## Build and test
 
 ```sh
 go build -o advanced-wg ./cmd/advanced-wg
 go test ./...
 ```
 
-Xray 集成测试（用真实 xray 校验生成的配置，并实测 UDP 经 dokodemo-door → VLESS → 代理链 → freedom 转发的往返）：
+Cross-compile: `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" ./cmd/advanced-wg`
+
+Xray integration tests validate every generated config with a real xray binary and push UDP through the full tunnel (dokodemo-door -> VLESS -> relay chain -> freedom redirect):
 
 ```sh
 XRAY_BIN=/path/to/xray go test ./internal/xray -run Integration -v
-XRAY_BIN=/path/to/xray XRAY_REALITY=1 XRAY_REALITY_CHAIN=1 go test ./internal/xray -run TunnelReality -v   # 需要外网
+XRAY_BIN=/path/to/xray XRAY_REALITY=1 XRAY_REALITY_CHAIN=1 go test ./internal/xray -run TunnelReality -v   # needs internet
 ```
 
-> 注：新版 Xray 的 freedom 出站默认阻止访问回环/私有地址，服务端配置中已加入只放行 `127.0.0.1:<WG端口>/udp` 的 `finalRules`。
+## License
 
-交叉编译：`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" ./cmd/advanced-wg`
+Advanced-WG is released under the [MIT License](LICENSE).
+
+- All Go libraries compiled into the binary are under permissive licenses (MIT or BSD-3-Clause); their notices are collected in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Ship that file together with any binaries you distribute.
+- [Xray-core](https://github.com/XTLS/Xray-core) (MPL-2.0) and the WireGuard tools ([wireguard-tools](https://git.zx2c4.com/wireguard-tools/), GPL-2.0; [WireGuard for Windows](https://git.zx2c4.com/wireguard-windows/), MIT) are **not** included or linked. Advanced-WG runs separately installed copies as external programs and only writes their configuration files, so their licenses do not apply to this code. If you bundle their binaries in your own release package, follow their licenses for that redistribution (e.g. make the corresponding source available).
+- "WireGuard" is a registered trademark of Jason A. Donenfeld. Advanced-WG is an independent project, not affiliated with or endorsed by the WireGuard project or Project X (Xray).

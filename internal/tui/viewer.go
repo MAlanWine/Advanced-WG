@@ -7,9 +7,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// viewer 可滚动的文本/日志查看页面。
+// viewer is a scrollable text/log page.
 type viewer struct {
-	title  string
+	title  func() string
 	src    func() []string
 	static bool
 	vp     viewport.Model
@@ -18,18 +18,18 @@ type viewer struct {
 	lastW  int
 }
 
-func newLogViewer(title string, src func() []string) *viewer {
+func newLogViewer(title func() string, src func() []string) *viewer {
 	return &viewer{title: title, src: src, follow: true}
 }
 
-func newTextViewer(title, text string) *viewer {
-	return &viewer{title: title, src: func() []string { return strings.Split(text, "\n") }, static: true}
+func newTextViewer(title func() string, text func() string) *viewer {
+	return &viewer{title: title, src: func() []string { return strings.Split(text(), "\n") }, static: true}
 }
 
-func (v *viewer) Title() string { return v.title }
+func (v *viewer) Title() string { return v.title() }
 
 func (v *viewer) Help() string {
-	return keys("↑↓/pgup/pgdn", "滚动", "g/G", "顶部/底部", "esc", "返回")
+	return keys("up/down/pgup/pgdn", T("scroll", "滚动"), "g/G", T("top/bottom", "顶部/底部"), "esc", T("back", "返回"))
 }
 
 func (v *viewer) layout(a *App) {
@@ -50,10 +50,9 @@ func (v *viewer) layout(a *App) {
 }
 
 func (v *viewer) refresh() {
-	lines := v.src()
-	content := strings.Join(lines, "\n")
+	content := strings.Join(v.src(), "\n")
 	if strings.TrimSpace(content) == "" {
-		content = sDim.Render("（暂无内容）")
+		content = sDim.Render(T("(nothing yet)", "（暂无内容）"))
 	}
 	v.vp.SetContent(wrap(content, v.vp.Width))
 	if v.follow {
@@ -71,9 +70,7 @@ func (v *viewer) Update(a *App, msg tea.Msg) tea.Cmd {
 	v.layout(a)
 	switch m := msg.(type) {
 	case tickMsg:
-		if !v.static {
-			v.refresh()
-		}
+		v.refresh() // also re-renders static text after a language switch
 		return nil
 	case tea.KeyMsg:
 		switch m.String() {
@@ -98,5 +95,5 @@ func (v *viewer) Update(a *App, msg tea.Msg) tea.Cmd {
 
 func (v *viewer) View(a *App) string {
 	v.layout(a)
-	return "  " + section(v.title) + "\n" + v.vp.View()
+	return "  " + section(v.title()) + "\n" + v.vp.View()
 }

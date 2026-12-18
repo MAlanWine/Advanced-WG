@@ -1,12 +1,15 @@
-// Package wg 负责 WireGuard 密钥、配置文件生成以及调用系统 WireGuard 工具管理接口。
+// Package wg handles WireGuard keys, config file generation, and driving the
+// system's WireGuard tools to bring interfaces up and down.
 package wg
 
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"fmt"
+	"errors"
 
 	"golang.org/x/crypto/curve25519"
+
+	"advancedwg/internal/i18n"
 )
 
 func newPrivate() ([]byte, error) {
@@ -20,7 +23,7 @@ func newPrivate() ([]byte, error) {
 	return k, nil
 }
 
-// GenerateKeyPair 生成 WireGuard 私钥/公钥（标准 base64）。
+// GenerateKeyPair returns a WireGuard private/public key pair (standard base64).
 func GenerateKeyPair() (priv, pub string, err error) {
 	k, err := newPrivate()
 	if err != nil {
@@ -33,11 +36,11 @@ func GenerateKeyPair() (priv, pub string, err error) {
 	return base64.StdEncoding.EncodeToString(k), base64.StdEncoding.EncodeToString(p), nil
 }
 
-// PublicKey 由私钥推导公钥。
+// PublicKey derives the public key from a private key.
 func PublicKey(priv string) (string, error) {
 	k, err := base64.StdEncoding.DecodeString(priv)
 	if err != nil || len(k) != 32 {
-		return "", fmt.Errorf("无效的私钥")
+		return "", errors.New(i18n.T("invalid private key", "无效的私钥"))
 	}
 	p, err := curve25519.X25519(k, curve25519.Basepoint)
 	if err != nil {
@@ -46,7 +49,7 @@ func PublicKey(priv string) (string, error) {
 	return base64.StdEncoding.EncodeToString(p), nil
 }
 
-// GeneratePSK 生成预共享密钥。
+// GeneratePSK returns a random preshared key.
 func GeneratePSK() (string, error) {
 	k := make([]byte, 32)
 	if _, err := rand.Read(k); err != nil {
@@ -55,7 +58,7 @@ func GeneratePSK() (string, error) {
 	return base64.StdEncoding.EncodeToString(k), nil
 }
 
-// ValidKey 校验是否为合法的 32 字节 base64 密钥。
+// ValidKey reports whether s is a valid 32-byte base64 key.
 func ValidKey(s string) bool {
 	b, err := base64.StdEncoding.DecodeString(s)
 	return err == nil && len(b) == 32

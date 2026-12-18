@@ -7,9 +7,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"advancedwg/internal/i18n"
 )
 
-// Process 一个运行中的 xray 子进程。
+// Process is a running xray child process.
 type Process struct {
 	cmd  *exec.Cmd
 	done chan struct{}
@@ -17,18 +19,18 @@ type Process struct {
 	err  error
 }
 
-// Test 使用 `xray run -test` 校验配置。
+// Test validates a config with `xray run -test`.
 func Test(bin, conf string) error {
 	cmd := exec.Command(bin, "run", "-test", "-c", conf)
 	prepareCmd(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("xray 配置校验失败: %v\n%s", err, tail(string(out), 800))
+		return fmt.Errorf(i18n.T("xray config check failed: %v\n%s", "xray 配置校验失败: %v\n%s"), err, tail(string(out), 800))
 	}
 	return nil
 }
 
-// Version 返回 xray 版本信息的第一行。
+// Version returns the first line of `xray version`.
 func Version(bin string) (string, error) {
 	cmd := exec.Command(bin, "version")
 	prepareCmd(cmd)
@@ -40,14 +42,15 @@ func Version(bin string) (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
-// Start 启动 xray，输出写入 logw。若进程在 800ms 内退出则返回错误。
+// Start launches xray, writing its output to logw. It fails if the process
+// exits within 800ms.
 func Start(bin, conf string, logw io.Writer) (*Process, error) {
 	cmd := exec.Command(bin, "run", "-c", conf)
 	cmd.Stdout = logw
 	cmd.Stderr = logw
 	prepareCmd(cmd)
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("启动 xray 失败: %w", err)
+		return nil, fmt.Errorf(i18n.T("failed to start xray: %w", "启动 xray 失败: %w"), err)
 	}
 	p := &Process{cmd: cmd, done: make(chan struct{})}
 	go func() {
@@ -59,16 +62,16 @@ func Start(bin, conf string, logw io.Writer) (*Process, error) {
 	}()
 	select {
 	case <-p.done:
-		return nil, fmt.Errorf("xray 启动后立即退出: %v（详见日志）", p.err)
+		return nil, fmt.Errorf(i18n.T("xray exited right after start: %v (see log)", "xray 启动后立即退出: %v（详见日志）"), p.err)
 	case <-time.After(800 * time.Millisecond):
 	}
 	return p, nil
 }
 
-// Done 进程退出时关闭。
+// Done is closed when the process exits.
 func (p *Process) Done() <-chan struct{} { return p.done }
 
-// Exited 返回进程是否已退出以及退出错误。
+// Exited reports whether the process has exited, and its exit error.
 func (p *Process) Exited() (bool, error) {
 	select {
 	case <-p.done:
@@ -80,7 +83,7 @@ func (p *Process) Exited() (bool, error) {
 	}
 }
 
-// Stop 结束进程。
+// Stop terminates the process.
 func (p *Process) Stop() {
 	if p == nil {
 		return
@@ -98,7 +101,7 @@ func (p *Process) Stop() {
 func tail(s string, n int) string {
 	s = strings.TrimSpace(s)
 	if len(s) > n {
-		return "…" + s[len(s)-n:]
+		return "..." + s[len(s)-n:]
 	}
 	return s
 }

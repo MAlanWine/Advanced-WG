@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,9 +15,10 @@ import (
 	"time"
 
 	"advancedwg/internal/config"
+	"advancedwg/internal/i18n"
 )
 
-// ParseLinks 解析多行分享链接（或 base64 编码的订阅内容）。
+// ParseLinks parses newline-separated share links (or base64-encoded subscription content).
 func ParseLinks(text string) ([]*config.Node, []error) {
 	text = strings.TrimSpace(text)
 	if text != "" && !strings.Contains(text, "://") {
@@ -45,14 +47,14 @@ func shorten(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return s[:n] + "..."
 }
 
-// ParseLink 解析单条分享链接：vless:// vmess:// trojan:// ss:// socks:// http://
+// ParseLink parses one share link: vless:// vmess:// trojan:// ss:// socks:// http://
 func ParseLink(link string) (*config.Node, error) {
 	i := strings.Index(link, "://")
 	if i < 0 {
-		return nil, fmt.Errorf("不是有效的分享链接")
+		return nil, errors.New(i18n.T("not a valid share link", "不是有效的分享链接"))
 	}
 	var (
 		n   *config.Node
@@ -72,7 +74,7 @@ func ParseLink(link string) (*config.Node, error) {
 	case "http", "https":
 		n, err = parseAuthURL(link, "http")
 	default:
-		return nil, fmt.Errorf("不支持的协议 %q", link[:i])
+		return nil, fmt.Errorf(i18n.T("unsupported protocol %q", "不支持的协议 %q"), link[:i])
 	}
 	if err != nil {
 		return nil, err
@@ -82,7 +84,7 @@ func ParseLink(link string) (*config.Node, error) {
 		n.Name = fmt.Sprintf("%s-%s", n.Protocol, n.Address)
 	}
 	if n.Port <= 0 || n.Port > 65535 || n.Address == "" {
-		return nil, fmt.Errorf("地址或端口无效")
+		return nil, errors.New(i18n.T("invalid address or port", "地址或端口无效"))
 	}
 	return n, nil
 }
@@ -138,11 +140,11 @@ func parseVmess(body string) (*config.Node, error) {
 	}
 	dec, err := decodeB64(body)
 	if err != nil {
-		return nil, fmt.Errorf("vmess base64 解码失败")
+		return nil, errors.New(i18n.T("vmess: base64 decode failed", "vmess base64 解码失败"))
 	}
 	var m map[string]any
 	if err := json.Unmarshal(dec, &m); err != nil {
-		return nil, fmt.Errorf("vmess JSON 解析失败")
+		return nil, errors.New(i18n.T("vmess: invalid JSON", "vmess JSON 解析失败"))
 	}
 	n := &config.Node{
 		Protocol:    "vmess",
@@ -179,7 +181,7 @@ func parseSS(body string) (*config.Node, error) {
 	if i := strings.IndexByte(body, '?'); i >= 0 {
 		q, _ := url.ParseQuery(body[i+1:])
 		if q.Get("plugin") != "" {
-			return nil, fmt.Errorf("不支持带插件 (plugin) 的 SS 节点")
+			return nil, errors.New(i18n.T("shadowsocks nodes with plugins are not supported", "不支持带插件 (plugin) 的 SS 节点"))
 		}
 		body = body[:i]
 	}
@@ -195,18 +197,18 @@ func parseSS(body string) (*config.Node, error) {
 	} else {
 		dec, err := decodeB64(body)
 		if err != nil {
-			return nil, fmt.Errorf("ss base64 解码失败")
+			return nil, errors.New(i18n.T("ss: base64 decode failed", "ss base64 解码失败"))
 		}
 		s := string(dec)
 		at := strings.LastIndexByte(s, '@')
 		if at < 0 {
-			return nil, fmt.Errorf("ss 链接格式错误")
+			return nil, errors.New(i18n.T("ss: malformed link", "ss 链接格式错误"))
 		}
 		userinfo, hostport = s[:at], s[at+1:]
 	}
 	method, pass, ok := strings.Cut(userinfo, ":")
 	if !ok {
-		return nil, fmt.Errorf("ss 缺少加密方式或密码")
+		return nil, errors.New(i18n.T("ss: cipher or password missing", "ss 缺少加密方式或密码"))
 	}
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
@@ -239,7 +241,7 @@ func parseAuthURL(link, proto string) (*config.Node, error) {
 	return n, nil
 }
 
-// ToLink 把节点导出为分享链接。
+// ToLink exports a node as a share link.
 func ToLink(n *config.Node) string {
 	hp := net.JoinHostPort(n.Address, strconv.Itoa(n.Port))
 	frag := ""
@@ -345,10 +347,10 @@ func decodeB64(s string) ([]byte, error) {
 			return b, nil
 		}
 	}
-	return nil, fmt.Errorf("base64 解码失败")
+	return nil, errors.New(i18n.T("base64 decode failed", "base64 解码失败"))
 }
 
-// FetchSubscription 下载订阅内容（v2rayN 格式：base64 编码的分享链接列表）。
+// FetchSubscription downloads subscription content (v2rayN format: base64 list of share links).
 func FetchSubscription(ctx context.Context, link string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -363,7 +365,7 @@ func FetchSubscription(ctx context.Context, link string) (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("订阅服务器返回 HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf(i18n.T("subscription server returned HTTP %d", "订阅服务器返回 HTTP %d"), resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {

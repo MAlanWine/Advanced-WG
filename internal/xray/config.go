@@ -2,11 +2,13 @@ package xray
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"advancedwg/internal/config"
+	"advancedwg/internal/i18n"
 )
 
 type obj = map[string]any
@@ -18,7 +20,7 @@ func logSection(level string) obj {
 	return obj{"loglevel": level}
 }
 
-// ServerParams 服务端 Xray 入站参数。
+// ServerParams are the server-side Xray inbound parameters.
 type ServerParams struct {
 	Port       int
 	WGPort     int
@@ -31,8 +33,9 @@ type ServerParams struct {
 	LogLevel   string
 }
 
-// BuildServerConfig 生成服务端配置：VLESS 入站 → freedom 出站（redirect 固定到本机 WG 端口）。
-// 由于 redirect 被固定，该入站无法被当作开放代理使用。
+// BuildServerConfig builds the server config: VLESS inbound -> freedom outbound
+// whose redirect is pinned to the local WireGuard port. Because the redirect is
+// fixed, the inbound cannot be abused as a general-purpose proxy.
 func BuildServerConfig(p ServerParams) ([]byte, error) {
 	stream := obj{"network": "tcp", "security": "none"}
 	if p.Security == "reality" {
@@ -62,8 +65,9 @@ func BuildServerConfig(p ServerParams) ([]byte, error) {
 		"outbounds": []any{
 			obj{"tag": "to-wg", "protocol": "freedom", "settings": obj{
 				"redirect": fmt.Sprintf("127.0.0.1:%d", p.WGPort),
-				// 新版 Xray 的 freedom 默认阻止访问回环/私有地址（finalRules），
-				// 这里只放行发往本机 WG 端口的 UDP，其它目标仍被默认规则拦截。
+				// Recent Xray versions make freedom block loopback/private targets by
+				// default (finalRules). Allow only UDP to the local WireGuard port;
+				// every other target is still blocked by the default rule.
 				"finalRules": []any{obj{
 					"action":  "allow",
 					"network": "udp",
@@ -76,17 +80,17 @@ func BuildServerConfig(p ServerParams) ([]byte, error) {
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-// ClientParams 客户端 Xray 参数。
+// ClientParams are the client-side Xray parameters.
 type ClientParams struct {
 	LocalPort  int
 	WGPort     int
 	ServerHost string
 	Server     config.XrayParams
-	Chain      []*config.Node // 第一跳在前
+	Chain      []*config.Node // first hop first
 	LogLevel   string
 }
 
-// ServerNode 把服务端下发的 Xray 参数转换为节点。
+// ServerNode converts the server-provided Xray parameters into a node.
 func ServerNode(host string, p config.XrayParams) *config.Node {
 	fp := p.Fingerprint
 	if fp == "" {
@@ -99,9 +103,9 @@ func ServerNode(host string, p config.XrayParams) *config.Node {
 	}
 }
 
-// BuildClientConfig 生成客户端配置：
+// BuildClientConfig builds the client config:
 //
-//	WireGuard → 127.0.0.1:LocalPort (dokodemo-door/udp) → VLESS → [代理链] → 服务端 Xray → 服务端 WG
+//	WireGuard -> 127.0.0.1:LocalPort (dokodemo-door/udp) -> VLESS over TCP -> [relay chain] -> server Xray -> server WireGuard
 func BuildClientConfig(p ClientParams) ([]byte, error) {
 	main, err := NodeOutbound(ServerNode(p.ServerHost, p.Server), "to-server")
 	if err != nil {
@@ -129,10 +133,11 @@ func BuildClientConfig(p ClientParams) ([]byte, error) {
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-// BuildProxyConfig 生成一个临时的本地 SOCKS5 代理配置，流量经代理链出站（用于经代理链获取配置）。
+// BuildProxyConfig builds a temporary local SOCKS5 proxy whose traffic leaves
+// through the relay chain (used to fetch the config through the chain).
 func BuildProxyConfig(socksPort int, chain []*config.Node, level string) ([]byte, error) {
 	if len(chain) == 0 {
-		return nil, fmt.Errorf("代理链为空")
+		return nil, errors.New(i18n.T("relay chain is empty", "代理链为空"))
 	}
 	last := len(chain) - 1
 	main, err := NodeOutbound(chain[last], "chain-out")
@@ -154,7 +159,8 @@ func BuildProxyConfig(socksPort int, chain []*config.Node, level string) ([]byte
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-// chainOutbounds 让 main 经由 chain（第一跳在前）拨号：main → chain[n-1] → … → chain[0] → 直连。
+// chainOutbounds makes main dial through chain (first hop first):
+// main -> chain[n-1] -> ... -> chain[0] -> direct.
 func chainOutbounds(main obj, chain []*config.Node) ([]any, error) {
 	outs := []any{main}
 	if len(chain) == 0 {
@@ -164,7 +170,7 @@ func chainOutbounds(main obj, chain []*config.Node) ([]any, error) {
 	for i := len(chain) - 1; i >= 0; i-- {
 		o, err := NodeOutbound(chain[i], fmt.Sprintf("chain-%d", i+1))
 		if err != nil {
-			return nil, fmt.Errorf("节点 %s: %w", chain[i].Name, err)
+			return nil, fmt.Errorf(i18n.T("node %s: %w", "节点 %s: %w"), chain[i].Name, err)
 		}
 		if i > 0 {
 			setDialer(o, fmt.Sprintf("chain-%d", i))
@@ -188,16 +194,16 @@ func setDialer(o obj, tag string) {
 	so["dialerProxy"] = tag
 }
 
-// NodeOutbound 把节点转换为 Xray 出站配置。
+// NodeOutbound converts a node into an Xray outbound.
 func NodeOutbound(n *config.Node, tag string) (obj, error) {
 	if n.Address == "" || n.Port <= 0 || n.Port > 65535 {
-		return nil, fmt.Errorf("地址或端口无效")
+		return nil, errors.New(i18n.T("invalid address or port", "地址或端口无效"))
 	}
 	o := obj{"tag": tag, "protocol": n.Protocol}
 	switch n.Protocol {
 	case "vless":
 		if n.UUID == "" {
-			return nil, fmt.Errorf("缺少 UUID")
+			return nil, errors.New(i18n.T("UUID is required", "缺少 UUID"))
 		}
 		u := obj{"id": n.UUID, "encryption": "none"}
 		if n.Flow != "" {
@@ -206,7 +212,7 @@ func NodeOutbound(n *config.Node, tag string) (obj, error) {
 		o["settings"] = obj{"vnext": []any{obj{"address": n.Address, "port": n.Port, "users": []any{u}}}}
 	case "vmess":
 		if n.UUID == "" {
-			return nil, fmt.Errorf("缺少 UUID")
+			return nil, errors.New(i18n.T("UUID is required", "缺少 UUID"))
 		}
 		sec := n.Method
 		if sec == "" {
@@ -216,12 +222,12 @@ func NodeOutbound(n *config.Node, tag string) (obj, error) {
 			"users": []any{obj{"id": n.UUID, "alterId": n.AlterID, "security": sec}}}}}
 	case "trojan":
 		if n.Password == "" {
-			return nil, fmt.Errorf("缺少密码")
+			return nil, errors.New(i18n.T("password is required", "缺少密码"))
 		}
 		o["settings"] = obj{"servers": []any{obj{"address": n.Address, "port": n.Port, "password": n.Password}}}
 	case "shadowsocks":
 		if n.Password == "" || n.Method == "" {
-			return nil, fmt.Errorf("缺少加密方式或密码")
+			return nil, errors.New(i18n.T("cipher and password are required", "缺少加密方式或密码"))
 		}
 		o["settings"] = obj{"servers": []any{obj{"address": n.Address, "port": n.Port, "method": n.Method, "password": n.Password}}}
 	case "socks", "http":
@@ -231,7 +237,7 @@ func NodeOutbound(n *config.Node, tag string) (obj, error) {
 		}
 		o["settings"] = obj{"servers": []any{srv}}
 	default:
-		return nil, fmt.Errorf("不支持的协议 %q", n.Protocol)
+		return nil, fmt.Errorf(i18n.T("unsupported protocol %q", "不支持的协议 %q"), n.Protocol)
 	}
 
 	network := n.Network
@@ -250,7 +256,7 @@ func NodeOutbound(n *config.Node, tag string) (obj, error) {
 	case "grpc":
 		ss["grpcSettings"] = obj{"serviceName": n.Path}
 	default:
-		return nil, fmt.Errorf("不支持的传输方式 %q", network)
+		return nil, fmt.Errorf(i18n.T("unsupported transport %q", "不支持的传输方式 %q"), network)
 	}
 
 	switch n.Security {
@@ -273,7 +279,7 @@ func NodeOutbound(n *config.Node, tag string) (obj, error) {
 		ss["tlsSettings"] = ts
 	case "reality":
 		if n.PublicKey == "" {
-			return nil, fmt.Errorf("REALITY 缺少公钥")
+			return nil, errors.New(i18n.T("REALITY public key is required", "REALITY 缺少公钥"))
 		}
 		rs := obj{
 			"serverName":  n.SNI,
@@ -287,7 +293,7 @@ func NodeOutbound(n *config.Node, tag string) (obj, error) {
 		ss["security"] = "reality"
 		ss["realitySettings"] = rs
 	default:
-		return nil, fmt.Errorf("不支持的安全层 %q", n.Security)
+		return nil, fmt.Errorf(i18n.T("unsupported security layer %q", "不支持的安全层 %q"), n.Security)
 	}
 	o["streamSettings"] = ss
 	return o, nil

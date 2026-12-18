@@ -14,12 +14,14 @@ import (
 	"time"
 
 	"advancedwg/internal/config"
+	"advancedwg/internal/i18n"
 )
 
-// ProtocolVersion API 协议版本。
+// ProtocolVersion is the API protocol version.
 const ProtocolVersion = 1
 
-// RegisterRequest 客户端注册/获取配置请求。客户端只上传公钥，私钥不离开本机。
+// RegisterRequest is sent by a client to register / fetch its config.
+// Only the client's public key is sent; its private key never leaves the client.
 type RegisterRequest struct {
 	Token     string `json:"token"`
 	Name      string `json:"name"`
@@ -31,35 +33,35 @@ type errorResponse struct {
 	Error string `json:"error"`
 }
 
-// ErrUnauthorized 令牌错误。
-var ErrUnauthorized = errors.New("鉴权失败：令牌错误")
+// ErrUnauthorized means the access token was wrong.
+var ErrUnauthorized = errors.New("unauthorized")
 
-// BadRequestError 请求参数错误。
+// BadRequestError is a malformed request.
 type BadRequestError struct{ Msg string }
 
 func (e *BadRequestError) Error() string { return e.Msg }
 
-// Handler 由运行时引擎实现：校验令牌、分配 IP、登记 peer。
+// Handler is implemented by the runtime engine: verify token, allocate IP, record peer.
 type Handler interface {
 	Register(req RegisterRequest, remoteIP string) (*config.ReceivedConfig, error)
 }
 
-// Server HTTPS 配置下发服务。
+// Server is the HTTPS config-distribution service.
 type Server struct {
 	srv  *http.Server
 	lim  *limiter
 	logf func(string, ...any)
 }
 
-// Start 在 0.0.0.0:port 上启动 HTTPS 服务。
+// Start serves HTTPS on 0.0.0.0:port.
 func Start(port int, certPEM, keyPEM string, h Handler, logf func(string, ...any)) (*Server, error) {
 	cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
 	if err != nil {
-		return nil, fmt.Errorf("加载 TLS 证书失败: %w", err)
+		return nil, fmt.Errorf(i18n.T("failed to load TLS certificate: %w", "加载 TLS 证书失败: %w"), err)
 	}
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
-		return nil, fmt.Errorf("监听服务端口 %d 失败: %w", port, err)
+		return nil, fmt.Errorf(i18n.T("cannot listen on service port %d: %w", "监听服务端口 %d 失败: %w"), port, err)
 	}
 	s := &Server{lim: newLimiter(), logf: logf}
 	mux := http.NewServeMux()
@@ -79,7 +81,7 @@ func Start(port int, certPEM, keyPEM string, h Handler, logf func(string, ...any
 	return s, nil
 }
 
-// Close 关闭服务。
+// Close shuts the service down.
 func (s *Server) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -93,12 +95,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, h Handle
 	}
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if s.lim.blocked(ip) {
-		writeJSON(w, http.StatusTooManyRequests, errorResponse{"鉴权失败次数过多，请稍后再试"})
+		writeJSON(w, http.StatusTooManyRequests, errorResponse{"too many failed attempts, try again later"})
 		return
 	}
 	var req RegisterRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{"请求格式错误"})
+		writeJSON(w, http.StatusBadRequest, errorResponse{"malformed request"})
 		return
 	}
 	cfg, err := h.Register(req, ip)
@@ -106,20 +108,20 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, h Handle
 	switch {
 	case errors.Is(err, ErrUnauthorized):
 		s.lim.fail(ip)
-		s.logf("来自 %s 的请求鉴权失败", ip)
+		s.logf(i18n.T("authentication failed for request from %s", "来自 %s 的请求鉴权失败"), ip)
 		time.Sleep(500 * time.Millisecond)
-		writeJSON(w, http.StatusUnauthorized, errorResponse{err.Error()})
+		writeJSON(w, http.StatusUnauthorized, errorResponse{"invalid access token"})
 		return
 	case errors.As(err, &bad):
 		writeJSON(w, http.StatusBadRequest, errorResponse{err.Error()})
 		return
 	case err != nil:
-		s.logf("处理来自 %s 的注册失败: %v", ip, err)
+		s.logf(i18n.T("registration from %s failed: %v", "处理来自 %s 的注册失败: %v"), ip, err)
 		writeJSON(w, http.StatusInternalServerError, errorResponse{err.Error()})
 		return
 	}
 	s.lim.reset(ip)
-	s.logf("客户端 %q (%s) 已获取配置，地址 %s", req.Name, ip, cfg.Address)
+	s.logf(i18n.T("client %q (%s) fetched its config, address %s", "客户端 %q (%s) 已获取配置，地址 %s"), req.Name, ip, cfg.Address)
 	writeJSON(w, http.StatusOK, cfg)
 }
 
@@ -129,7 +131,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// limiter 简单的失败次数限制：1 分钟内失败 5 次则封禁 5 分钟。
+// limiter: 5 failures within 1 minute blocks the source IP for 5 minutes.
 type limiter struct {
 	mu sync.Mutex
 	m  map[string]*limEntry
@@ -163,7 +165,7 @@ func (l *limiter) fail(ip string) {
 	if e.fails >= 5 {
 		e.until = now.Add(5 * time.Minute)
 	}
-	if len(l.m) > 10000 { // 防止内存无限增长
+	if len(l.m) > 10000 { // bound memory
 		for k, v := range l.m {
 			if now.After(v.until) && now.Sub(v.first) > time.Minute {
 				delete(l.m, k)

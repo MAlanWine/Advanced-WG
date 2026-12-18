@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"advancedwg/internal/i18n"
 )
 
 const (
@@ -18,7 +20,10 @@ const (
 	wgToolName    = "wg.exe"
 )
 
-var installHint = "从 https://www.wireguard.com/install/ 安装 WireGuard for Windows"
+func installHint() string {
+	return i18n.T("install WireGuard for Windows from https://www.wireguard.com/install/",
+		"从 https://www.wireguard.com/install/ 安装 WireGuard for Windows")
+}
 
 func lookup(name string) string {
 	if p, err := exec.LookPath(name); err == nil {
@@ -55,14 +60,14 @@ func (m *Manager) waitState(iface string, up bool, d time.Duration) bool {
 	return m.IsUp(iface) == up
 }
 
-// Up 通过 wireguard.exe /installtunnelservice 安装并启动隧道服务。
-// 隧道名取自配置文件名（<iface>.conf）。
+// Up installs and starts a tunnel service via `wireguard.exe /installtunnelservice`.
+// The tunnel name is taken from the config file name (<iface>.conf).
 func (m *Manager) Up(iface, confPath string) error {
 	abs, err := filepath.Abs(confPath)
 	if err != nil {
 		return err
 	}
-	// 先移除可能残留的同名隧道服务
+	// Remove a leftover tunnel service of the same name first.
 	_, _ = run(m.QuickTool(), "/uninstalltunnelservice", iface)
 	m.waitState(iface, false, 5*time.Second)
 
@@ -71,18 +76,19 @@ func (m *Manager) Up(iface, confPath string) error {
 		if _, lastErr = run(m.QuickTool(), "/installtunnelservice", abs); lastErr == nil {
 			break
 		}
-		time.Sleep(time.Second) // 服务可能仍处于“标记为删除”状态
+		time.Sleep(time.Second) // the old service may still be "marked for deletion"
 	}
 	if lastErr != nil {
 		return lastErr
 	}
 	if !m.waitState(iface, true, 10*time.Second) {
-		return fmt.Errorf("隧道服务已安装，但接口 %s 未在 10 秒内就绪", iface)
+		return fmt.Errorf(i18n.T("tunnel service installed, but interface %s was not ready within 10s",
+			"隧道服务已安装，但接口 %s 未在 10 秒内就绪"), iface)
 	}
 	return nil
 }
 
-// Down 卸载隧道服务。
+// Down uninstalls the tunnel service.
 func (m *Manager) Down(iface, confPath string) error {
 	_, err := run(m.QuickTool(), "/uninstalltunnelservice", iface)
 	if m.waitState(iface, false, 5*time.Second) {
@@ -91,7 +97,7 @@ func (m *Manager) Down(iface, confPath string) error {
 	return err
 }
 
-// IsAdmin 当前进程是否已提升为管理员。
+// IsAdmin reports whether the process is elevated.
 func IsAdmin() bool {
 	return windows.GetCurrentProcessToken().IsElevated()
 }

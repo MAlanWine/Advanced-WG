@@ -1,4 +1,5 @@
-// Package logbuf 提供线程安全的环形日志缓冲区，可直接作为 io.Writer 接收子进程输出。
+// Package logbuf is a thread-safe ring buffer of log lines that can be used
+// directly as an io.Writer for child process output.
 package logbuf
 
 import (

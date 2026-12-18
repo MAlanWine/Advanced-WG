@@ -1,4 +1,5 @@
-// Package core 是运行时引擎：负责启动/停止实例，把 WireGuard、Xray 与配置下发服务串联起来。
+// Package core is the runtime engine: it starts/stops instances and wires
+// WireGuard, Xray and the config-distribution service together.
 package core
 
 import (
@@ -22,14 +23,18 @@ import (
 
 	"advancedwg/internal/api"
 	"advancedwg/internal/config"
+	"advancedwg/internal/i18n"
 	"advancedwg/internal/logbuf"
 	"advancedwg/internal/wg"
 	"advancedwg/internal/xray"
 )
 
-// 锁顺序约定：可以在持有 e.mu 时调用 Store，但 Store.Update 回调中绝不调用引擎方法。
+var T = i18n.T
 
-// Engine 运行时引擎。
+// Lock order: Store may be called while holding e.mu, but Store.Update
+// callbacks must never call back into the engine.
+
+// Engine is the runtime engine.
 type Engine struct {
 	Store *config.Store
 
@@ -64,7 +69,7 @@ func (r *instRuntime) setXray(p *xray.Process) {
 	r.xray = p
 }
 
-// Status 实例运行状态。
+// Status is an instance's runtime status.
 type Status struct {
 	Running     bool
 	Busy        bool
@@ -73,12 +78,12 @@ type Status struct {
 	XrayRunning bool
 }
 
-// New 创建引擎。
+// New creates an engine.
 func New(st *config.Store) *Engine {
 	return &Engine{Store: st, rts: map[string]*instRuntime{}, busy: map[string]bool{}, logs: map[string]*logbuf.Buffer{}}
 }
 
-// SetMirror 把所有实例日志同时输出到 w（daemon 模式）。
+// SetMirror copies every instance log to w as well (daemon mode).
 func (e *Engine) SetMirror(w io.Writer) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -88,7 +93,7 @@ func (e *Engine) SetMirror(w io.Writer) {
 	}
 }
 
-// Logs 返回实例日志缓冲区。
+// Logs returns an instance's log buffer.
 func (e *Engine) Logs(id string) *logbuf.Buffer {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -107,18 +112,18 @@ func (e *Engine) Logs(id string) *logbuf.Buffer {
 	return b
 }
 
-// WGManager 根据设置构造 WireGuard 管理器。
+// WGManager builds a WireGuard manager from the settings.
 func (e *Engine) WGManager() *wg.Manager {
 	s := e.Store.Settings()
 	return &wg.Manager{QuickPath: s.WGQuickPath, WGPath: s.WGPath}
 }
 
-// XrayPath 查找 xray 可执行文件。
+// XrayPath locates the xray executable.
 func (e *Engine) XrayPath() (string, error) {
 	s := e.Store.Settings()
 	if s.XrayPath != "" {
 		if _, err := os.Stat(s.XrayPath); err != nil {
-			return "", fmt.Errorf("设置中的 xray 路径不存在: %s", s.XrayPath)
+			return "", fmt.Errorf(T("xray path from settings does not exist: %s", "设置中的 xray 路径不存在: %s"), s.XrayPath)
 		}
 		return s.XrayPath, nil
 	}
@@ -141,7 +146,8 @@ func (e *Engine) XrayPath() (string, error) {
 			return c, nil
 		}
 	}
-	return "", errors.New("未找到 xray：请安装 Xray-core 并加入 PATH、放在本程序同目录，或在「设置」中指定路径")
+	return "", errors.New(T("xray not found: install Xray-core and put it in PATH or next to this program, or set its path in Settings",
+		"未找到 xray：请安装 Xray-core 并加入 PATH、放在本程序同目录，或在「设置」中指定路径"))
 }
 
 func (e *Engine) wgConfPath(iface string) string {
@@ -159,7 +165,7 @@ func writeFile(path string, b []byte) error {
 	return os.WriteFile(path, b, 0o600)
 }
 
-// Status 返回实例状态。
+// Status returns an instance's status.
 func (e *Engine) Status(id string) Status {
 	e.mu.Lock()
 	rt := e.rts[id]
@@ -181,14 +187,14 @@ func (e *Engine) Status(id string) Status {
 	return st
 }
 
-// IsRunning 实例是否运行中。
+// IsRunning reports whether the instance is running.
 func (e *Engine) IsRunning(id string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.rts[id] != nil
 }
 
-// RunningCount 运行中的实例数量。
+// RunningCount is the number of running instances.
 func (e *Engine) RunningCount() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -199,7 +205,7 @@ func (e *Engine) acquire(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.busy[id] {
-		return errors.New("该实例正在执行其它操作，请稍候")
+		return errors.New(T("this instance is busy with another operation, please wait", "该实例正在执行其它操作，请稍候"))
 	}
 	e.busy[id] = true
 	return nil
@@ -211,7 +217,7 @@ func (e *Engine) release(id string) {
 	delete(e.busy, id)
 }
 
-// Start 启动实例。
+// Start starts an instance.
 func (e *Engine) Start(id string) error {
 	if err := e.acquire(id); err != nil {
 		return err
@@ -222,13 +228,13 @@ func (e *Engine) Start(id string) error {
 	}
 	inst, ok := e.Store.Instance(id)
 	if !ok {
-		return errors.New("实例不存在")
+		return errors.New(T("instance not found", "实例不存在"))
 	}
 	if err := e.checkInterfaceFree(inst); err != nil {
 		return err
 	}
 	log := e.Logs(id)
-	log.Addf("正在启动实例 %s …", inst.Name)
+	log.Addf(T("starting instance %s ...", "正在启动实例 %s ..."), inst.Name)
 	var (
 		rt  *instRuntime
 		err error
@@ -239,16 +245,16 @@ func (e *Engine) Start(id string) error {
 	case config.KindClient:
 		rt, err = e.startClient(inst, log)
 	default:
-		err = fmt.Errorf("未知实例类型 %q", inst.Kind)
+		err = fmt.Errorf("unknown instance kind %q", inst.Kind)
 	}
 	if err != nil {
-		log.Addf("启动失败: %v", err)
+		log.Addf(T("start failed: %v", "启动失败: %v"), err)
 		return err
 	}
 	e.mu.Lock()
 	e.rts[id] = rt
 	e.mu.Unlock()
-	log.Add("实例已启动")
+	log.Add(T("instance started", "实例已启动"))
 	return nil
 }
 
@@ -257,13 +263,13 @@ func (e *Engine) checkInterfaceFree(inst *config.Instance) error {
 	defer e.mu.Unlock()
 	for oid, rt := range e.rts {
 		if oid != inst.ID && rt.iface == inst.Interface {
-			return fmt.Errorf("接口名 %s 已被另一个运行中的实例使用", inst.Interface)
+			return fmt.Errorf(T("interface name %s is used by another running instance", "接口名 %s 已被另一个运行中的实例使用"), inst.Interface)
 		}
 	}
 	return nil
 }
 
-// Stop 停止实例。
+// Stop stops an instance.
 func (e *Engine) Stop(id string) error {
 	if err := e.acquire(id); err != nil {
 		return err
@@ -281,7 +287,7 @@ func (e *Engine) stopLocked(id string) error {
 		return nil
 	}
 	log := e.Logs(id)
-	log.Add("正在停止实例 …")
+	log.Add(T("stopping instance ...", "正在停止实例 ..."))
 	close(rt.stop)
 	var errs []string
 	if rt.api != nil {
@@ -295,14 +301,14 @@ func (e *Engine) stopLocked(id string) error {
 	}
 	if len(errs) > 0 {
 		err := errors.New(strings.Join(errs, "; "))
-		log.Addf("停止时出错: %v", err)
+		log.Addf(T("error while stopping: %v", "停止时出错: %v"), err)
 		return err
 	}
-	log.Add("实例已停止")
+	log.Add(T("instance stopped", "实例已停止"))
 	return nil
 }
 
-// Restart 重启实例。
+// Restart restarts an instance.
 func (e *Engine) Restart(id string) error {
 	if err := e.Stop(id); err != nil {
 		return err
@@ -310,7 +316,7 @@ func (e *Engine) Restart(id string) error {
 	return e.Start(id)
 }
 
-// StopAll 停止所有实例。
+// StopAll stops every instance.
 func (e *Engine) StopAll() {
 	e.mu.Lock()
 	ids := make([]string, 0, len(e.rts))
@@ -329,7 +335,7 @@ func (e *Engine) StopAll() {
 	wgp.Wait()
 }
 
-// Delete 删除实例（运行中会先停止）。
+// Delete removes an instance (stopping it first if running).
 func (e *Engine) Delete(id string) error {
 	inst, ok := e.Store.Instance(id)
 	if !ok {
@@ -349,7 +355,7 @@ func (e *Engine) Delete(id string) error {
 	return nil
 }
 
-// ---------------------------------------------------------------- 服务端
+// ---------------------------------------------------------------- server
 
 func serverWGConf(inst *config.Instance) (*wg.Conf, error) {
 	sc := inst.Server
@@ -399,7 +405,7 @@ func (e *Engine) startServer(inst *config.Instance, log *logbuf.Buffer) (rt *ins
 	if err = wg.WriteFile(rt.conf, conf.Render(false)); err != nil {
 		return rt, err
 	}
-	log.Addf("启动 WireGuard 接口 %s (UDP %d) …", inst.Interface, sc.WGPort)
+	log.Addf(T("bringing up WireGuard interface %s (UDP %d) ...", "启动 WireGuard 接口 %s (UDP %d) ..."), inst.Interface, sc.WGPort)
 	if err = m.Up(inst.Interface, rt.conf); err != nil {
 		return rt, err
 	}
@@ -424,18 +430,18 @@ func (e *Engine) startServer(inst *config.Instance, log *logbuf.Buffer) (rt *ins
 		if err = e.startXray(rt, bin, path, log); err != nil {
 			return rt, err
 		}
-		log.Addf("Xray 入站已启动 (TCP %d, %s)", sc.XrayPort, sc.XraySecurity)
+		log.Addf(T("Xray inbound started (TCP %d, %s)", "Xray 入站已启动 (TCP %d, %s)"), sc.XrayPort, sc.XraySecurity)
 	}
 
 	rt.api, err = api.Start(sc.APIPort, sc.TLSCert, sc.TLSKey, &registrar{e: e, id: inst.ID}, log.Addf)
 	if err != nil {
 		return rt, err
 	}
-	log.Addf("配置下发服务已启动 (HTTPS TCP %d)", sc.APIPort)
+	log.Addf(T("config service started (HTTPS, TCP %d)", "配置下发服务已启动 (HTTPS TCP %d)"), sc.APIPort)
 	return rt, nil
 }
 
-// startXray 校验并启动 xray，并在其意外退出时自动重启。
+// startXray validates and starts xray, and restarts it if it exits unexpectedly.
 func (e *Engine) startXray(rt *instRuntime, bin, path string, log *logbuf.Buffer) error {
 	if err := xray.Test(bin, path); err != nil {
 		return err
@@ -455,7 +461,7 @@ func (e *Engine) startXray(rt *instRuntime, bin, path string, log *logbuf.Buffer
 			case <-cur.Done():
 			}
 			_, werr := cur.Exited()
-			log.Addf("xray 进程意外退出 (%v)，3 秒后重启", werr)
+			log.Addf(T("xray exited unexpectedly (%v), restarting in 3s", "xray 进程意外退出 (%v)，3 秒后重启"), werr)
 			for {
 				select {
 				case <-rt.stop:
@@ -465,17 +471,17 @@ func (e *Engine) startXray(rt *instRuntime, bin, path string, log *logbuf.Buffer
 				np, err := xray.Start(bin, path, log)
 				if err == nil {
 					rt.setXray(np)
-					log.Add("xray 已重启")
+					log.Add(T("xray restarted", "xray 已重启"))
 					break
 				}
-				log.Addf("xray 重启失败: %v", err)
+				log.Addf(T("xray restart failed: %v", "xray 重启失败: %v"), err)
 			}
 		}
 	}()
 	return nil
 }
 
-// registrar 实现 api.Handler。
+// registrar implements api.Handler.
 type registrar struct {
 	e  *Engine
 	id string
@@ -483,7 +489,7 @@ type registrar struct {
 
 func (r *registrar) Register(req api.RegisterRequest, remoteIP string) (*config.ReceivedConfig, error) {
 	if !wg.ValidKey(req.PublicKey) {
-		return nil, &api.BadRequestError{Msg: "无效的 WireGuard 公钥"}
+		return nil, &api.BadRequestError{Msg: "invalid WireGuard public key"}
 	}
 	name := strings.TrimSpace(req.Name)
 	if len(name) > 64 {
@@ -497,7 +503,7 @@ func (r *registrar) Register(req api.RegisterRequest, remoteIP string) (*config.
 	err := r.e.Store.Update(func(d *config.Data) error {
 		inst := d.Instance(r.id)
 		if inst == nil || inst.Server == nil {
-			return errors.New("实例不存在")
+			return errors.New("instance not found")
 		}
 		sc := inst.Server
 		if subtle.ConstantTimeCompare([]byte(req.Token), []byte(sc.Token)) != 1 {
@@ -559,17 +565,18 @@ func (r *registrar) Register(req api.RegisterRequest, remoteIP string) (*config.
 	}
 	if changed {
 		if err := r.e.SyncServerPeers(r.id); err != nil {
-			r.e.Logs(r.id).Addf("同步 WireGuard peer 失败: %v", err)
+			r.e.Logs(r.id).Addf(T("failed to sync WireGuard peers: %v", "同步 WireGuard peer 失败: %v"), err)
 		}
 	}
 	return rc, nil
 }
 
-// SyncServerPeers 重写服务端 WG 配置；若实例在运行则用 wg syncconf 热更新 peer。
+// SyncServerPeers rewrites the server's WireGuard config and, if running,
+// hot-applies the peers with `wg syncconf`.
 func (e *Engine) SyncServerPeers(id string) error {
 	inst, ok := e.Store.Instance(id)
 	if !ok || inst.Server == nil {
-		return errors.New("实例不存在")
+		return errors.New(T("instance not found", "实例不存在"))
 	}
 	conf, err := serverWGConf(inst)
 	if err != nil {
@@ -590,12 +597,12 @@ func (e *Engine) SyncServerPeers(id string) error {
 	return e.WGManager().SyncConf(inst.Interface, stripped)
 }
 
-// RemovePeer 删除服务端的一个客户端。
+// RemovePeer removes a client from a server.
 func (e *Engine) RemovePeer(id, pubKey string) error {
 	err := e.Store.Update(func(d *config.Data) error {
 		inst := d.Instance(id)
 		if inst == nil || inst.Server == nil {
-			return errors.New("实例不存在")
+			return errors.New(T("instance not found", "实例不存在"))
 		}
 		out := inst.Server.Peers[:0]
 		for _, p := range inst.Server.Peers {
@@ -612,13 +619,13 @@ func (e *Engine) RemovePeer(id, pubKey string) error {
 	return e.SyncServerPeers(id)
 }
 
-// RegenerateToken 重新生成接入令牌（已注册的客户端不受影响）。
+// RegenerateToken issues a new access token (already-registered clients are unaffected).
 func (e *Engine) RegenerateToken(id string) (string, error) {
 	tok := NewToken()
 	err := e.Store.Update(func(d *config.Data) error {
 		inst := d.Instance(id)
 		if inst == nil || inst.Server == nil {
-			return errors.New("实例不存在")
+			return errors.New(T("instance not found", "实例不存在"))
 		}
 		inst.Server.Token = tok
 		return nil
@@ -626,7 +633,7 @@ func (e *Engine) RegenerateToken(id string) (string, error) {
 	return tok, err
 }
 
-// PeerStats 查询运行中实例的 WireGuard peer 状态。
+// PeerStats queries the WireGuard peer state of a running instance.
 func (e *Engine) PeerStats(id string) (map[string]wg.PeerStatus, error) {
 	e.mu.Lock()
 	rt := e.rts[id]
@@ -637,14 +644,14 @@ func (e *Engine) PeerStats(id string) (map[string]wg.PeerStatus, error) {
 	return e.WGManager().Show(rt.iface)
 }
 
-// ---------------------------------------------------------------- 客户端
+// ---------------------------------------------------------------- client
 
 func (e *Engine) chainNodes(ids []string) ([]*config.Node, error) {
 	var out []*config.Node
 	for _, id := range ids {
 		n, ok := e.Store.Node(id)
 		if !ok {
-			return nil, fmt.Errorf("代理链中的节点 %s 已不存在", id)
+			return nil, fmt.Errorf(T("relay node %s no longer exists", "代理链中的节点 %s 已不存在"), id)
 		}
 		out = append(out, n)
 	}
@@ -655,7 +662,8 @@ func (e *Engine) startClient(inst *config.Instance, log *logbuf.Buffer) (rt *ins
 	cc := inst.Client
 	rc := cc.Received
 	if rc == nil {
-		return nil, errors.New("尚未从服务端获取配置，请先在实例详情中按 f 获取配置")
+		return nil, errors.New(T("no config from the server yet; press f on the instance page to fetch it",
+			"尚未从服务端获取配置，请先在实例详情中按 f 获取配置"))
 	}
 	m := e.WGManager()
 	if err := m.Check(); err != nil {
@@ -676,7 +684,8 @@ func (e *Engine) startClient(inst *config.Instance, log *logbuf.Buffer) (rt *ins
 	mtu := rc.MTU
 	if cc.Mode == config.ModeXray {
 		if rc.Xray == nil {
-			return rt, errors.New("服务端未启用 Xray，无法使用 Xray 连接方式")
+			return rt, errors.New(T("the server has Xray disabled; the Xray connection mode is unavailable",
+				"服务端未启用 Xray，无法使用 Xray 连接方式"))
 		}
 		nodes, cerr := e.chainNodes(cc.Chain)
 		if cerr != nil {
@@ -700,18 +709,18 @@ func (e *Engine) startClient(inst *config.Instance, log *logbuf.Buffer) (rt *ins
 		if err = e.startXray(rt, bin, path, log); err != nil {
 			return rt, err
 		}
-		desc := "直连服务端"
+		desc := T("server (direct)", "直连服务端")
 		if len(nodes) > 0 {
 			var names []string
 			for _, n := range nodes {
 				names = append(names, n.Name)
 			}
-			desc = "代理链 " + strings.Join(names, " → ") + " → 服务端"
+			desc = T("relay chain ", "代理链 ") + strings.Join(names, " -> ") + " -> " + T("server", "服务端")
 		}
-		log.Addf("Xray 已启动：127.0.0.1:%d/udp → %s", cc.LocalPort, desc)
+		log.Addf(T("Xray started: 127.0.0.1:%d/udp -> %s", "Xray 已启动：127.0.0.1:%d/udp -> %s"), cc.LocalPort, desc)
 		endpoint = net.JoinHostPort("127.0.0.1", strconv.Itoa(cc.LocalPort))
 		if mtu == 0 || mtu > 1280 {
-			mtu = 1280 // 经过 Xray 隧道需要更小的 MTU
+			mtu = 1280 // smaller MTU inside the Xray tunnel
 		}
 	}
 
@@ -727,23 +736,25 @@ func (e *Engine) startClient(inst *config.Instance, log *logbuf.Buffer) (rt *ins
 	if err = wg.WriteFile(rt.conf, conf.Render(false)); err != nil {
 		return rt, err
 	}
-	log.Addf("启动 WireGuard 接口 %s，地址 %s，Endpoint %s …", inst.Interface, rc.Address, endpoint)
+	log.Addf(T("bringing up WireGuard interface %s, address %s, endpoint %s ...", "启动 WireGuard 接口 %s，地址 %s，Endpoint %s ..."),
+		inst.Interface, rc.Address, endpoint)
 	if err = m.Up(inst.Interface, rt.conf); err != nil {
 		return rt, err
 	}
 	return rt, nil
 }
 
-// FetchClientConfig 连接服务端完成鉴权并获取配置。若实例在运行则自动重启以应用新配置。
+// FetchClientConfig authenticates with the server and fetches the config. If the
+// instance is running it is restarted to apply the new config.
 func (e *Engine) FetchClientConfig(id string) (string, error) {
 	inst, ok := e.Store.Instance(id)
 	if !ok || inst.Client == nil {
-		return "", errors.New("实例不存在")
+		return "", errors.New(T("instance not found", "实例不存在"))
 	}
 	cc := inst.Client
 	log := e.Logs(id)
 	if cc.ServerHost == "" || cc.Token == "" {
-		return "", errors.New("请先填写服务器地址和接入令牌")
+		return "", errors.New(T("fill in the server address and access token first", "请先填写服务器地址和接入令牌"))
 	}
 
 	var dial api.DialFunc
@@ -754,24 +765,24 @@ func (e *Engine) FetchClientConfig(id string) (string, error) {
 		}
 		defer cleanup()
 		dial = d
-		log.Add("经由代理链连接服务端 …")
+		log.Add(T("connecting to the server through the relay chain ...", "经由代理链连接服务端 ..."))
 	}
 
 	host, _ := os.Hostname()
 	req := api.RegisterRequest{Token: cc.Token, Name: inst.Name + "@" + host, PublicKey: cc.PublicKey, Version: Version}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	log.Addf("连接 %s 获取配置 …", net.JoinHostPort(cc.ServerHost, strconv.Itoa(cc.APIPort)))
+	log.Addf(T("fetching config from %s ...", "连接 %s 获取配置 ..."), net.JoinHostPort(cc.ServerHost, strconv.Itoa(cc.APIPort)))
 	rc, fp, err := api.Register(ctx, cc.ServerHost, cc.APIPort, cc.Fingerprint, req, dial)
 	if err != nil {
-		log.Addf("获取配置失败: %v", err)
+		log.Addf(T("fetching config failed: %v", "获取配置失败: %v"), err)
 		return "", err
 	}
 	pinned := false
 	err = e.Store.Update(func(d *config.Data) error {
 		in := d.Instance(id)
 		if in == nil || in.Client == nil {
-			return errors.New("实例不存在")
+			return errors.New(T("instance not found", "实例不存在"))
 		}
 		in.Client.Received = rc
 		if in.Client.Fingerprint == "" {
@@ -783,24 +794,25 @@ func (e *Engine) FetchClientConfig(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	msg := "已获取配置，分配地址 " + rc.Address
+	msg := T("config received, assigned address ", "已获取配置，分配地址 ") + rc.Address
 	if rc.Xray == nil {
-		msg += "（服务端未启用 Xray）"
+		msg += T(" (server has Xray disabled)", "（服务端未启用 Xray）")
 	}
 	if pinned {
-		msg += "；已信任并固定服务端证书指纹 " + api.ShortFingerprint(fp)
+		msg += T("; server certificate fingerprint trusted and pinned: ", "；已信任并固定服务端证书指纹 ") + api.ShortFingerprint(fp)
 	}
 	log.Add(msg)
 	if e.IsRunning(id) {
 		if err := e.Restart(id); err != nil {
-			return msg, fmt.Errorf("配置已更新，但重启失败: %w", err)
+			return msg, fmt.Errorf(T("config updated, but restart failed: %w", "配置已更新，但重启失败: %w"), err)
 		}
-		msg += "，已重启连接"
+		msg += T(", connection restarted", "，已重启连接")
 	}
 	return msg, nil
 }
 
-// chainDialer 启动临时 xray（本地 SOCKS5 → 代理链），返回经由它拨号的函数。
+// chainDialer starts a temporary xray (local SOCKS5 -> relay chain) and returns
+// a dial function that goes through it.
 func (e *Engine) chainDialer(id string, chain []string, log *logbuf.Buffer) (api.DialFunc, func(), error) {
 	nodes, err := e.chainNodes(chain)
 	if err != nil {
@@ -840,7 +852,7 @@ func (e *Engine) chainDialer(id string, chain []string, log *logbuf.Buffer) (api
 	cd, ok := d.(proxy.ContextDialer)
 	if !ok {
 		cleanup()
-		return nil, nil, errors.New("SOCKS5 拨号器不支持 context")
+		return nil, nil, errors.New("SOCKS5 dialer does not support context")
 	}
 	return cd.DialContext, cleanup, nil
 }
@@ -854,9 +866,9 @@ func freePort() (int, error) {
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
-// ---------------------------------------------------------------- 工具
+// ---------------------------------------------------------------- helpers
 
-// TestNodeLatency 测试到节点的 TCP 连接耗时。
+// TestNodeLatency measures the TCP connect time to a node.
 func TestNodeLatency(n *config.Node) (time.Duration, error) {
 	start := time.Now()
 	c, err := net.DialTimeout("tcp", net.JoinHostPort(n.Address, strconv.Itoa(n.Port)), 5*time.Second)
@@ -867,7 +879,7 @@ func TestNodeLatency(n *config.Node) (time.Duration, error) {
 	return time.Since(start), nil
 }
 
-// LocalAddresses 列出本机非回环 IP（用于提示客户端填写的服务器地址）。
+// LocalAddresses lists non-loopback local IPs (a hint for the server address clients should use).
 func LocalAddresses() []string {
 	var out []string
 	addrs, err := net.InterfaceAddrs()

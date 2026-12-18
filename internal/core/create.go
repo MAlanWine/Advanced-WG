@@ -3,27 +3,29 @@ package core
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/netip"
 	"time"
 
 	"advancedwg/internal/api"
 	"advancedwg/internal/config"
+	"advancedwg/internal/i18n"
 	"advancedwg/internal/wg"
 	"advancedwg/internal/xray"
 )
 
-// Version 程序版本。
-const Version = "0.1.0"
+// Version is the program version.
+const Version = "0.2.0"
 
-// NewToken 生成随机接入令牌。
+// NewToken returns a random access token.
 func NewToken() string {
 	b := make([]byte, 18)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// NewServerInstance 生成一个带默认参数和全部密钥材料的服务端实例（尚未保存）。
+// NewServerInstance returns a server instance with defaults and all key material (not saved).
 func NewServerInstance() (*config.Instance, error) {
 	priv, pub, err := wg.GenerateKeyPair()
 	if err != nil {
@@ -53,7 +55,7 @@ func NewServerInstance() (*config.Instance, error) {
 	}, nil
 }
 
-// NewClientInstance 生成一个带默认参数和 WG 密钥的客户端实例（尚未保存）。
+// NewClientInstance returns a client instance with defaults and a WireGuard key pair (not saved).
 func NewClientInstance() (*config.Instance, error) {
 	priv, pub, err := wg.GenerateKeyPair()
 	if err != nil {
@@ -70,31 +72,31 @@ func NewClientInstance() (*config.Instance, error) {
 	}, nil
 }
 
-// ValidateSubnet 校验 VPN 网段：IPv4，前缀长度 8~30。
+// ValidateSubnet checks the VPN subnet: IPv4 with a prefix length of 8-30.
 func ValidateSubnet(s string) (netip.Prefix, error) {
 	p, err := netip.ParsePrefix(s)
 	if err != nil {
-		return p, fmt.Errorf("网段格式错误，应类似 10.66.0.0/24")
+		return p, errors.New(i18n.T("invalid subnet, expected something like 10.66.0.0/24", "网段格式错误，应类似 10.66.0.0/24"))
 	}
 	if !p.Addr().Is4() || p.Bits() < 8 || p.Bits() > 30 {
-		return p, fmt.Errorf("网段需为 IPv4，前缀长度 8~30")
+		return p, errors.New(i18n.T("subnet must be IPv4 with a prefix length of 8-30", "网段需为 IPv4，前缀长度 8~30"))
 	}
 	return p.Masked(), nil
 }
 
-// serverAddr 服务端在网段中的地址（第一个可用地址）。
+// serverAddr is the server's address in the subnet (the first usable address).
 func serverAddr(p netip.Prefix) netip.Addr { return p.Masked().Addr().Next() }
 
-// allocateIP 分配下一个未被使用的地址（跳过网络地址、服务端地址与广播地址）。
+// allocateIP returns the next free address (skipping network, server and broadcast addresses).
 func allocateIP(p netip.Prefix, used map[string]bool) (netip.Addr, error) {
 	p = p.Masked()
 	for a := serverAddr(p).Next(); p.Contains(a); a = a.Next() {
-		if !p.Contains(a.Next()) { // 广播地址
+		if !p.Contains(a.Next()) { // broadcast
 			break
 		}
 		if !used[a.String()] {
 			return a, nil
 		}
 	}
-	return netip.Addr{}, fmt.Errorf("网段 %s 已无可用地址", p)
+	return netip.Addr{}, fmt.Errorf(i18n.T("subnet %s has no free addresses left", "网段 %s 已无可用地址"), p)
 }

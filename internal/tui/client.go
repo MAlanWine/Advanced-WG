@@ -14,18 +14,19 @@ import (
 	"advancedwg/internal/wg"
 )
 
-// ---------------------------------------------------------------- 客户端详情
+// ---------------------------------------------------------------- client detail
 
 type clientScreen struct {
 	id    string
 	stats map[string]wg.PeerStatus
-	fetch bool // 入栈后立即获取配置
+	fetch bool // fetch the config right after being pushed
 }
 
-func (s *clientScreen) Title() string { return "客户端" }
+func (s *clientScreen) Title() string { return T("Client", "客户端") }
 
 func (s *clientScreen) Help() string {
-	return keys("s", "连接/断开", "f", "获取配置", "m", "切换连接方式", "e", "编辑", "l", "日志", "esc", "返回")
+	return keys("s", T("connect/disconnect", "连接/断开"), "f", T("fetch config", "获取配置"),
+		"m", T("switch mode", "切换连接方式"), "e", T("edit", "编辑"), "l", T("log", "日志"), "esc", T("back", "返回"))
 }
 
 func (s *clientScreen) Init(a *App) tea.Cmd {
@@ -37,7 +38,7 @@ func (s *clientScreen) Init(a *App) tea.Cmd {
 }
 
 func fetchConfig(a *App, id string) tea.Cmd {
-	return a.Run("正在连接服务端完成鉴权并获取配置 …", func() (string, error) {
+	return a.Run(T("authenticating with the server and fetching config ...", "正在连接服务端完成鉴权并获取配置 ..."), func() (string, error) {
 		return a.eng.FetchClientConfig(id)
 	})
 }
@@ -69,7 +70,8 @@ func (s *clientScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 		case "e":
 			return a.Push(clientForm(a, inst))
 		case "l":
-			return a.Push(newLogViewer("日志 · "+inst.Name, a.eng.Logs(s.id).Lines))
+			name := inst.Name
+			return a.Push(newLogViewer(func() string { return T("Log: ", "日志：") + name }, a.eng.Logs(s.id).Lines))
 		case "m":
 			newMode := config.ModeXray
 			if inst.Client.Mode == config.ModeXray {
@@ -87,11 +89,11 @@ func (s *clientScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 			}
 			label := modeLabel(newMode)
 			if a.eng.IsRunning(s.id) {
-				return a.Run("切换为「"+label+"」并重启连接 …", func() (string, error) {
-					return "已切换为「" + label + "」", a.eng.Restart(s.id)
+				return a.Run(fmt.Sprintf(T("switching to %q and reconnecting ...", "切换为「%s」并重启连接 ..."), label), func() (string, error) {
+					return fmt.Sprintf(T("switched to %q", "已切换为「%s」"), label), a.eng.Restart(s.id)
 				})
 			}
-			a.Flash("连接方式已切换为「" + label + "」")
+			a.Flash(fmt.Sprintf(T("connection mode: %s", "连接方式已切换为「%s」"), label))
 		}
 	}
 	return nil
@@ -99,60 +101,61 @@ func (s *clientScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 
 func modeLabel(m config.Mode) string {
 	if m == config.ModeXray {
-		return "Xray 代理"
+		return T("Xray tunnel", "Xray 代理")
 	}
-	return "直连"
+	return T("Direct", "直连")
 }
 
 func chainNames(a *App, ids []string) string {
 	if len(ids) == 0 {
-		return sDim.Render("（无，Xray 直接连接服务端）")
+		return sDim.Render(T("(none - Xray connects to the server directly)", "（无，Xray 直接连接服务端）"))
 	}
 	var names []string
 	for _, id := range ids {
 		if n, ok := a.eng.Store.Node(id); ok {
 			names = append(names, n.Name)
 		} else {
-			names = append(names, sErr.Render("已删除节点"))
+			names = append(names, sErr.Render(T("deleted node", "已删除节点")))
 		}
 	}
-	return "本机 → " + strings.Join(names, " → ") + " → 服务端"
+	return T("this host", "本机") + " " + arrow + " " + strings.Join(names, " "+arrow+" ") + " " + arrow + " " + T("server", "服务端")
 }
 
 func (s *clientScreen) View(a *App) string {
 	inst, ok := a.eng.Store.Instance(s.id)
 	if !ok {
-		return "  实例不存在"
+		return "  " + T("instance not found", "实例不存在")
 	}
 	cc := inst.Client
 	fp := cc.Fingerprint
 	if fp == "" {
-		fp = sDim.Render("未固定（首次连接时自动信任并记录）")
+		fp = sDim.Render(T("not pinned (trusted and pinned on first connect)", "未固定（首次连接时自动信任并记录）"))
 	}
 	rows := [][2]string{
-		{"状态", statusText(a, s.id)},
-		{"接口", inst.Interface},
-		{"服务器", fmt.Sprintf("%s  服务端口 %d", cc.ServerHost, cc.APIPort)},
-		{"证书指纹", fp},
-		{"连接方式", modeLabel(cc.Mode)},
+		{T("Status", "状态"), statusText(a, s.id)},
+		{T("Interface", "接口"), inst.Interface},
+		{T("Server", "服务器"), fmt.Sprintf(T("%s  service port %d", "%s  服务端口 %d"), cc.ServerHost, cc.APIPort)},
+		{T("Cert fingerprint", "证书指纹"), fp},
+		{T("Connection mode", "连接方式"), modeLabel(cc.Mode)},
 	}
 	if cc.Mode == config.ModeXray {
 		rows = append(rows,
-			[2]string{"本地转发", fmt.Sprintf("127.0.0.1:%d/udp (dokodemo-door)", cc.LocalPort)},
-			[2]string{"代理链", chainNames(a, cc.Chain)})
+			[2]string{T("Local forward", "本地转发"), fmt.Sprintf("127.0.0.1:%d/udp (dokodemo-door)", cc.LocalPort)},
+			[2]string{T("Relay chain", "代理链"), chainNames(a, cc.Chain)})
 	}
-	rows = append(rows, [2]string{"本机公钥", cc.PublicKey}, [2]string{"自动启动", yesNo(inst.AutoStart)})
+	rows = append(rows, [2]string{T("Public key", "本机公钥"), cc.PublicKey}, [2]string{T("Auto-start", "自动启动"), yesNo(inst.AutoStart)})
 
 	var b strings.Builder
-	b.WriteString("  " + section("客户端 · "+inst.Name) + "\n")
+	b.WriteString("  " + section(T("Client: ", "客户端：")+inst.Name) + "\n")
 	b.WriteString(kvBlock(rows))
-	b.WriteString("\n\n  " + section("服务端下发的配置") + "\n")
+	b.WriteString("\n\n  " + section(T("Config from server", "服务端下发的配置")) + "\n")
 	rc := cc.Received
 	if rc == nil {
-		b.WriteString(sWarn.Render("     尚未获取。按 f 连接服务端完成鉴权并获取配置。"))
+		b.WriteString(sWarn.Render(T("     Not fetched yet. Press f to authenticate with the server and fetch the config.",
+			"     尚未获取。按 f 连接服务端完成鉴权并获取配置。")))
 		return b.String()
 	}
-	x := sDim.Render("服务端未启用（只能直连）")
+	x := sDim.Render(T("disabled on the server (direct only)", "服务端未启用（只能直连）"))
 	if rc.Xray != nil {
 		x = fmt.Sprintf("%d/tcp  VLESS", rc.Xray.Port)
 		if rc.Xray.Security == "reality" {
@@ -160,32 +163,33 @@ func (s *clientScreen) View(a *App) string {
 		}
 	}
 	b.WriteString(kvBlock([][2]string{
-		{"本机 VPN 地址", sAccent.Render(rc.Address)},
-		{"服务端地址", rc.ServerIP + "（网段 " + rc.Subnet + "）"},
+		{T("VPN address", "本机 VPN 地址"), sAccent.Render(rc.Address)},
+		{T("Server address", "服务端地址"), rc.ServerIP + T(" (subnet ", "（网段 ") + rc.Subnet + T(")", "）")},
 		{"WireGuard", fmt.Sprintf("%d/udp  MTU %d  Keepalive %ds", rc.WGPort, rc.MTU, rc.Keepalive)},
-		{"服务端 Xray", x},
-		{"服务端公钥", rc.ServerPublicKey},
-		{"获取时间", rc.FetchedAt.Format("2006-01-02 15:04:05")},
+		{T("Server Xray", "服务端 Xray"), x},
+		{T("Server key", "服务端公钥"), rc.ServerPublicKey},
+		{T("Fetched at", "获取时间"), rc.FetchedAt.Format("2006-01-02 15:04:05")},
 	}))
 
 	if a.eng.IsRunning(s.id) {
-		b.WriteString("\n\n  " + section("连接状态") + "\n")
+		b.WriteString("\n\n  " + section(T("Connection", "连接状态")) + "\n")
 		st, ok := s.stats[rc.ServerPublicKey]
 		switch {
 		case !ok:
-			b.WriteString(sDim.Render("     正在读取 …"))
+			b.WriteString(sDim.Render(T("     reading ...", "     正在读取 ...")))
 		case st.LatestHandshake.IsZero():
-			b.WriteString(sWarn.Render("     尚未完成握手：检查服务端是否运行、端口是否放行，或尝试切换连接方式 (m)"))
+			b.WriteString(sWarn.Render(T("     No handshake yet: check that the server is running and its ports are open, or switch the mode (m)",
+				"     尚未完成握手：检查服务端是否运行、端口是否放行，或尝试切换连接方式 (m)")))
 		default:
 			hs := ago(st.LatestHandshake)
 			if time.Since(st.LatestHandshake) < 3*time.Minute {
-				hs = sOK.Render("✓ " + hs)
+				hs = sOK.Render("OK  " + hs)
 			} else {
-				hs = sWarn.Render(hs + "（超过 3 分钟，连接可能中断）")
+				hs = sWarn.Render(hs + T(" (over 3 minutes, connection may be down)", "（超过 3 分钟，连接可能中断）"))
 			}
 			b.WriteString(kvBlock([][2]string{
-				{"最近握手", hs},
-				{"接收 / 发送", humanBytes(st.RxBytes) + " / " + humanBytes(st.TxBytes)},
+				{T("Handshake", "最近握手"), hs},
+				{T("Rx / Tx", "接收 / 发送"), humanBytes(st.RxBytes) + " / " + humanBytes(st.TxBytes)},
 				{"Endpoint", orDash(st.Endpoint)},
 			}))
 		}
@@ -193,7 +197,7 @@ func (s *clientScreen) View(a *App) string {
 	return b.String()
 }
 
-// ---------------------------------------------------------------- 客户端表单
+// ---------------------------------------------------------------- client form
 
 func nodeOptions(a *App) []option {
 	var o []option
@@ -219,38 +223,49 @@ func clientForm(a *App, existing *config.Instance) *form {
 	cc := inst.Client
 	isXray := func(f *form) bool { return f.choice("mode") == string(config.ModeXray) }
 
-	f := &form{title: "新建客户端"}
+	f := &form{title: T("New client", "新建客户端")}
 	if isNew {
-		f.note = "保存后会立即连接服务端，用接入令牌完成鉴权并获取 WireGuard / Xray 配置。"
+		f.note = T("After saving, the client immediately authenticates with the server using the access token and fetches its WireGuard / Xray config.",
+			"保存后会立即连接服务端，用接入令牌完成鉴权并获取 WireGuard / Xray 配置。")
 	} else {
-		f.title = "编辑客户端 · " + inst.Name
+		f.title = T("Edit client: ", "编辑客户端：") + inst.Name
 	}
 	f.fields = []*field{
-		textF("name", "实例名称", inst.Name, "用于识别该实例的名称（也会作为客户端名称上报给服务端）"),
-		textF("iface", "WG 接口名", inst.Interface, "WireGuard 接口/隧道名称：字母数字及 _=+.-，最长 15 字符"),
-		textF("host", "服务器地址", cc.ServerHost, "服务端的公网 IP 或域名").placeholder("例如 203.0.113.10 或 vpn.example.com"),
-		numF("api_port", "服务端口", cc.APIPort, "服务端 Advanced-WG 的服务端口（默认 7600）"),
-		textF("token", "接入令牌", cc.Token, "服务端详情页显示的接入令牌（鉴权信息）"),
-		textF("fp", "证书指纹", cc.Fingerprint, "可选：服务端证书 SHA-256 指纹。留空则首次连接时自动信任并固定").placeholder("留空 = 首次连接时信任"),
-		selectF("mode", "连接方式", []option{{string(config.ModeDirect), "直连"}, {string(config.ModeXray), "Xray 代理"}}, string(cc.Mode),
-			"直连：WireGuard 直接连接服务端 UDP 端口；Xray 代理：经 dokodemo-door + VLESS 隧道（可走代理链）连接，适合 UDP 受限/被干扰的网络"),
-		numF("local_port", "本地转发端口", cc.LocalPort, "dokodemo-door 在 127.0.0.1 上监听的 UDP 端口，WireGuard 的 Endpoint 将指向它").when(isXray),
-		multiF("chain", "代理链", nodeOptions(a), cc.Chain, "↑↓ 移动，空格选择/取消；按选择顺序组成链：本机 → [1] → [2] → … → 服务端。获取配置时也会经由该代理链").when(isXray),
-		toggleF("autostart", "自动启动", inst.AutoStart, "程序启动时（TUI 或 daemon 模式）自动连接"),
+		textF("name", T("Name", "实例名称"), inst.Name, T("A name for this instance (also reported to the server as the client name)",
+			"用于识别该实例的名称（也会作为客户端名称上报给服务端）")),
+		textF("iface", T("WG interface", "WG 接口名"), inst.Interface, T("WireGuard interface/tunnel name: letters, digits and _=+.-, at most 15 characters",
+			"WireGuard 接口/隧道名称：字母数字及 _=+.-，最长 15 字符")),
+		textF("host", T("Server address", "服务器地址"), cc.ServerHost, T("The server's public IP or domain name", "服务端的公网 IP 或域名")).
+			placeholder(T("e.g. 203.0.113.10 or vpn.example.com", "例如 203.0.113.10 或 vpn.example.com")),
+		numF("api_port", T("Service port", "服务端口"), cc.APIPort, T("The server's Advanced-WG service port (default 7600)", "服务端 Advanced-WG 的服务端口（默认 7600）")),
+		textF("token", T("Access token", "接入令牌"), cc.Token, T("The access token shown on the server's instance page", "服务端详情页显示的接入令牌（鉴权信息）")),
+		textF("fp", T("Cert fingerprint", "证书指纹"), cc.Fingerprint, T("Optional: the server certificate's SHA-256 fingerprint. If empty, it is trusted and pinned on first connect",
+			"可选：服务端证书 SHA-256 指纹。留空则首次连接时自动信任并固定")).
+			placeholder(T("empty = trust on first connect", "留空 = 首次连接时信任")),
+		selectF("mode", T("Connection mode", "连接方式"), []option{{string(config.ModeDirect), T("Direct", "直连")}, {string(config.ModeXray), T("Xray tunnel", "Xray 代理")}}, string(cc.Mode),
+			T("Direct: WireGuard talks to the server's UDP port. Xray tunnel: WireGuard UDP is carried over an encrypted VLESS TCP tunnel (optionally via relay nodes), for networks where UDP is throttled (QoS) or unreliable",
+				"直连：WireGuard 直接连接服务端 UDP 端口；Xray 代理：WireGuard 的 UDP 经加密的 VLESS TCP 隧道（可经中转节点）传输，适合 UDP 被限速 (QoS) 或不稳定的网络")),
+		numF("local_port", T("Local port", "本地转发端口"), cc.LocalPort, T("UDP port of the local dokodemo-door on 127.0.0.1; the WireGuard endpoint points to it",
+			"dokodemo-door 在 127.0.0.1 上监听的 UDP 端口，WireGuard 的 Endpoint 将指向它")).when(isXray),
+		multiF("chain", T("Relay chain", "代理链"), nodeOptions(a), cc.Chain, T("up/down to move, space to toggle; selection order forms the chain: this host -> [1] -> [2] -> ... -> server. Config fetching also goes through this chain",
+			"上/下 移动，空格选择/取消；按选择顺序组成链：本机 -> [1] -> [2] -> ... -> 服务端。获取配置时也会经由该代理链")).when(isXray),
+		toggleF("autostart", T("Auto-start", "自动启动"), inst.AutoStart, T("Connect automatically when the program starts (TUI or daemon mode)",
+			"程序启动时（TUI 或 daemon 模式）自动连接")),
 	}
 	id := inst.ID
 	f.submit = func(a *App, f *form) (tea.Cmd, error) {
 		name := f.str("name")
 		if name == "" {
-			return nil, errors.New("实例名称不能为空")
+			return nil, errors.New(T("name must not be empty", "实例名称不能为空"))
 		}
 		iface := f.str("iface")
 		if !wg.ValidInterfaceName(iface) {
-			return nil, errors.New("WG 接口名无效：仅限字母数字及 _=+.-，最长 15 字符")
+			return nil, errors.New(T("invalid interface name: letters, digits and _=+.- only, at most 15 characters",
+				"WG 接口名无效：仅限字母数字及 _=+.-，最长 15 字符"))
 		}
 		host := strings.TrimSpace(strings.Trim(f.str("host"), "[]"))
 		if host == "" {
-			return nil, errors.New("服务器地址不能为空")
+			return nil, errors.New(T("server address must not be empty", "服务器地址不能为空"))
 		}
 		apiPort, err := f.port("api_port")
 		if err != nil {
@@ -258,11 +273,11 @@ func clientForm(a *App, existing *config.Instance) *form {
 		}
 		token := f.str("token")
 		if token == "" {
-			return nil, errors.New("接入令牌不能为空")
+			return nil, errors.New(T("access token must not be empty", "接入令牌不能为空"))
 		}
 		fpv := api.NormalizeFingerprint(f.str("fp"))
 		if fpv != "" && len(fpv) != 64 {
-			return nil, errors.New("证书指纹应为 64 位十六进制（SHA-256），或留空")
+			return nil, errors.New(T("the fingerprint must be 64 hex characters (SHA-256), or empty", "证书指纹应为 64 位十六进制（SHA-256），或留空"))
 		}
 		mode := config.Mode(f.choice("mode"))
 		localPort := cc.LocalPort
@@ -274,7 +289,7 @@ func clientForm(a *App, existing *config.Instance) *form {
 		var changedServer bool
 		err = a.eng.Store.Update(func(d *config.Data) error {
 			if d.InterfaceInUse(iface, id) {
-				return fmt.Errorf("接口名 %s 已被其它实例使用", iface)
+				return fmt.Errorf(T("interface name %s is already used by another instance", "接口名 %s 已被其它实例使用"), iface)
 			}
 			target := d.Instance(id)
 			if target == nil {
@@ -284,7 +299,7 @@ func clientForm(a *App, existing *config.Instance) *form {
 			t := target.Client
 			changedServer = !isNew && (t.ServerHost != host || t.APIPort != apiPort)
 			if changedServer && fpv == t.Fingerprint {
-				fpv = "" // 换了服务器，旧指纹不再适用
+				fpv = "" // different server: the old pin no longer applies
 			}
 			target.Name, target.Interface, target.AutoStart = name, iface, f.flag("autostart")
 			t.ServerHost, t.APIPort, t.Token, t.Fingerprint = host, apiPort, token, fpv
@@ -304,11 +319,11 @@ func clientForm(a *App, existing *config.Instance) *form {
 			return a.Replace(&clientScreen{id: id, fetch: true}), nil
 		}
 		a.Pop()
-		msg := "已保存"
+		msg := T("saved", "已保存")
 		if changedServer {
-			msg += "；服务器已更改，请按 f 重新获取配置"
+			msg += T("; server changed, press f to fetch the config again", "；服务器已更改，请按 f 重新获取配置")
 		} else if a.eng.IsRunning(id) {
-			msg += "（连接中，按 s 断开后重新连接以应用修改）"
+			msg += T(" (connected: disconnect and reconnect with s to apply)", "（连接中，按 s 断开后重新连接以应用修改）")
 		}
 		a.Flash(msg)
 		return nil, nil
