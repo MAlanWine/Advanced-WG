@@ -1,0 +1,427 @@
+package tui
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mattn/go-runewidth"
+)
+
+type fieldKind int
+
+const (
+	fText fieldKind = iota
+	fNumber
+	fSelect
+	fToggle
+	fMulti
+)
+
+type option struct{ Value, Label string }
+
+func opts(values ...string) []option {
+	out := make([]option, len(values))
+	for i, v := range values {
+		out[i] = option{v, v}
+	}
+	return out
+}
+
+type field struct {
+	key, label, help string
+	kind             fieldKind
+	input            textinput.Model
+	opts             []option
+	sel              int
+	on               bool
+	picked           []string
+	ocur             int
+	visible          func(f *form) bool
+}
+
+func (fl *field) when(fn func(f *form) bool) *field {
+	fl.visible = fn
+	return fl
+}
+
+func (fl *field) placeholder(p string) *field {
+	fl.input.Placeholder = p
+	return fl
+}
+
+func textF(key, label, val, help string) *field {
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.CharLimit = 4096
+	ti.SetValue(val)
+	return &field{key: key, label: label, help: help, kind: fText, input: ti}
+}
+
+func numF(key, label string, val int, help string) *field {
+	s := ""
+	if val != 0 {
+		s = strconv.Itoa(val)
+	}
+	f := textF(key, label, s, help)
+	f.kind = fNumber
+	f.input.CharLimit = 6
+	return f
+}
+
+func selectF(key, label string, o []option, cur, help string) *field {
+	sel := 0
+	found := false
+	for i, op := range o {
+		if op.Value == cur {
+			sel, found = i, true
+		}
+	}
+	if !found && cur != "" {
+		o = append(o, option{cur, cur})
+		sel = len(o) - 1
+	}
+	return &field{key: key, label: label, help: help, kind: fSelect, opts: o, sel: sel}
+}
+
+func toggleF(key, label string, on bool, help string) *field {
+	return &field{key: key, label: label, help: help, kind: fToggle, on: on}
+}
+
+func multiF(key, label string, o []option, picked []string, help string) *field {
+	var valid []string
+	for _, p := range picked {
+		if slices.ContainsFunc(o, func(op option) bool { return op.Value == p }) {
+			valid = append(valid, p)
+		}
+	}
+	return &field{key: key, label: label, help: help, kind: fMulti, opts: o, picked: valid}
+}
+
+// form 通用表单页面。
+type form struct {
+	title  string
+	note   string
+	fields []*field
+	focus  int
+	err    string
+	submit func(a *App, f *form) (tea.Cmd, error)
+}
+
+func (f *form) Title() string { return f.title }
+
+func (f *form) Help() string {
+	return keys("tab/↑↓", "切换字段", "←→/空格", "选择", "enter", "下一项/提交", "ctrl+s", "保存", "esc", "取消")
+}
+
+func (f *form) Init(a *App) tea.Cmd {
+	for i := range f.fields {
+		if f.visibleAt(i) {
+			return f.setFocus(i)
+		}
+	}
+	return nil
+}
+
+func (f *form) visibleAt(i int) bool {
+	fl := f.fields[i]
+	return fl.visible == nil || fl.visible(f)
+}
+
+func (f *form) setFocus(i int) tea.Cmd {
+	for j, fl := range f.fields {
+		if j != i {
+			fl.input.Blur()
+		}
+	}
+	f.focus = i
+	fl := f.fields[i]
+	if fl.kind == fText || fl.kind == fNumber {
+		return fl.input.Focus()
+	}
+	return nil
+}
+
+func (f *form) move(d int) tea.Cmd {
+	n := len(f.fields)
+	i := f.focus
+	for step := 0; step < n; step++ {
+		i = (i + d + n) % n
+		if f.visibleAt(i) {
+			break
+		}
+	}
+	return f.setFocus(i)
+}
+
+func (f *form) isLast() bool {
+	for j := f.focus + 1; j < len(f.fields); j++ {
+		if f.visibleAt(j) {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *form) get(key string) *field {
+	for _, fl := range f.fields {
+		if fl.key == key {
+			return fl
+		}
+	}
+	panic("form: unknown field " + key)
+}
+
+func (f *form) str(key string) string { return strings.TrimSpace(f.get(key).input.Value()) }
+
+func (f *form) choice(key string) string {
+	fl := f.get(key)
+	if len(fl.opts) == 0 {
+		return ""
+	}
+	return fl.opts[fl.sel].Value
+}
+
+func (f *form) flag(key string) bool { return f.get(key).on }
+
+func (f *form) list(key string) []string { return append([]string(nil), f.get(key).picked...) }
+
+func (f *form) port(key string) (int, error) {
+	fl := f.get(key)
+	v, err := strconv.Atoi(strings.TrimSpace(fl.input.Value()))
+	if err != nil || v < 1 || v > 65535 {
+		return 0, fmt.Errorf("「%s」需为 1-65535 之间的端口号", fl.label)
+	}
+	return v, nil
+}
+
+func (f *form) intIn(key string, lo, hi int) (int, error) {
+	fl := f.get(key)
+	s := strings.TrimSpace(fl.input.Value())
+	if s == "" {
+		return 0, nil
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v < lo || v > hi {
+		return 0, fmt.Errorf("「%s」需为 %d-%d 之间的整数", fl.label, lo, hi)
+	}
+	return v, nil
+}
+
+func (f *form) doSubmit(a *App) tea.Cmd {
+	cmd, err := f.submit(a, f)
+	if err != nil {
+		f.err = err.Error()
+		return nil
+	}
+	return cmd
+}
+
+func (f *form) Update(a *App, msg tea.Msg) tea.Cmd {
+	fl := f.fields[f.focus]
+	km, ok := msg.(tea.KeyMsg)
+	if !ok {
+		if fl.kind == fText || fl.kind == fNumber {
+			var cmd tea.Cmd
+			fl.input, cmd = fl.input.Update(msg)
+			return cmd
+		}
+		return nil
+	}
+	k := km.String()
+	switch k {
+	case "esc":
+		a.Pop()
+		return nil
+	case "ctrl+s":
+		return f.doSubmit(a)
+	case "tab":
+		return f.move(1)
+	case "shift+tab":
+		return f.move(-1)
+	case "enter":
+		if f.isLast() {
+			return f.doSubmit(a)
+		}
+		return f.move(1)
+	case "up":
+		if fl.kind == fMulti && fl.ocur > 0 {
+			fl.ocur--
+			return nil
+		}
+		return f.move(-1)
+	case "down":
+		if fl.kind == fMulti && fl.ocur < len(fl.opts)-1 {
+			fl.ocur++
+			return nil
+		}
+		return f.move(1)
+	}
+	f.err = ""
+	switch fl.kind {
+	case fSelect:
+		n := len(fl.opts)
+		switch k {
+		case "left":
+			fl.sel = (fl.sel - 1 + n) % n
+		case "right", " ":
+			fl.sel = (fl.sel + 1) % n
+		}
+	case fToggle:
+		if k == "left" || k == "right" || k == " " {
+			fl.on = !fl.on
+		}
+	case fMulti:
+		if k == " " && len(fl.opts) > 0 {
+			v := fl.opts[fl.ocur].Value
+			if i := slices.Index(fl.picked, v); i >= 0 {
+				fl.picked = slices.Delete(fl.picked, i, i+1)
+			} else {
+				fl.picked = append(fl.picked, v)
+			}
+		}
+	default:
+		if fl.kind == fNumber && km.Type == tea.KeyRunes {
+			for _, r := range km.Runes {
+				if r < '0' || r > '9' {
+					return nil
+				}
+			}
+		}
+		var cmd tea.Cmd
+		fl.input, cmd = fl.input.Update(msg)
+		return cmd
+	}
+	return nil
+}
+
+func (fl *field) render(focused bool, width int) string {
+	switch fl.kind {
+	case fText, fNumber:
+		fl.input.Width = width
+		if !focused && fl.input.Value() == "" && fl.input.Placeholder == "" {
+			return sDim.Render("（空）")
+		}
+		return fl.input.View()
+	case fSelect:
+		if !focused {
+			return fl.opts[fl.sel].Label
+		}
+		var parts []string
+		for i, o := range fl.opts {
+			if i == fl.sel {
+				parts = append(parts, sSel.Render("◂ "+o.Label+" ▸"))
+			} else {
+				parts = append(parts, sDim.Render(o.Label))
+			}
+		}
+		return strings.Join(parts, "  ")
+	case fToggle:
+		if fl.on {
+			return sOK.Render("[✓] 是")
+		}
+		return sDim.Render("[ ] 否")
+	case fMulti:
+		if len(fl.opts) == 0 {
+			return sDim.Render("（节点库为空：请先在主界面进入「Xray 节点库」添加节点）")
+		}
+		if !focused {
+			if len(fl.picked) == 0 {
+				return sDim.Render("（不使用，直连服务端）")
+			}
+			var names []string
+			for _, p := range fl.picked {
+				for _, o := range fl.opts {
+					if o.Value == p {
+						names = append(names, o.Label)
+					}
+				}
+			}
+			return "本机 → " + strings.Join(names, " → ") + " → 服务端"
+		}
+		var lines []string
+		for i, o := range fl.opts {
+			cur := "  "
+			if i == fl.ocur {
+				cur = sAccent.Render("› ")
+			}
+			mark := sDim.Render("[ ]")
+			if idx := slices.Index(fl.picked, o.Value); idx >= 0 {
+				mark = sOK.Render(fmt.Sprintf("[%d]", idx+1))
+			}
+			label := o.Label
+			if i == fl.ocur {
+				label = sSel.Render(label)
+			}
+			lines = append(lines, cur+mark+" "+label)
+		}
+		return strings.Join(lines, "\n")
+	}
+	return ""
+}
+
+func (f *form) View(a *App) string {
+	const lw = 16
+	width := a.w - lw - 8
+	if width < 20 {
+		width = 20
+	}
+	head := []string{"  " + section(f.title)}
+	if f.note != "" {
+		for _, l := range strings.Split(wrap(f.note, a.w-6), "\n") {
+			head = append(head, "  "+sDim.Render(l))
+		}
+	}
+	head = append(head, "")
+
+	var lines []string
+	focusLine := 0
+	for i, fl := range f.fields {
+		if !f.visibleAt(i) {
+			continue
+		}
+		focused := i == f.focus
+		if focused {
+			focusLine = len(lines)
+		}
+		marker := "  "
+		lbl := sLabel.Render(runewidth.FillRight(fl.label, lw))
+		if focused {
+			marker = sAccent.Render("▸ ")
+			lbl = sSel.Render(runewidth.FillRight(fl.label, lw))
+		}
+		vl := strings.Split(fl.render(focused, width), "\n")
+		lines = append(lines, marker+lbl+" "+vl[0])
+		for _, v := range vl[1:] {
+			lines = append(lines, strings.Repeat(" ", lw+3)+v)
+		}
+	}
+
+	foot := []string{""}
+	if h := f.fields[f.focus].help; h != "" {
+		for _, l := range strings.Split(wrap("ℹ "+h, a.w-6), "\n") {
+			foot = append(foot, "  "+sDim.Render(l))
+		}
+	}
+	if f.err != "" {
+		for _, l := range strings.Split(wrap("✗ "+f.err, a.w-6), "\n") {
+			foot = append(foot, "  "+sErr.Render(l))
+		}
+	}
+
+	avail := a.BodyHeight() - len(head) - len(foot)
+	if avail > 3 && len(lines) > avail {
+		start := focusLine - avail/3
+		if start < 0 {
+			start = 0
+		}
+		if start > len(lines)-avail {
+			start = len(lines) - avail
+		}
+		lines = lines[start : start+avail]
+	}
+	return strings.Join(append(append(head, lines...), foot...), "\n")
+}
