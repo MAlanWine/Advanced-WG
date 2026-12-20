@@ -1,16 +1,15 @@
 package tui
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"advancedwg/internal/api"
 	"advancedwg/internal/config"
-	"advancedwg/internal/core"
+	"advancedwg/internal/ctl"
 	"advancedwg/internal/wg"
 )
 
@@ -38,20 +37,27 @@ func (s *clientScreen) Init(a *App) tea.Cmd {
 }
 
 func fetchConfig(a *App, id string) tea.Cmd {
-	return a.Run(T("authenticating with the server and fetching config ...", "正在连接服务端完成鉴权并获取配置 ..."), func() (string, error) {
-		return a.eng.FetchClientConfig(id)
+	c := a.ctl
+	return a.Run(T("authenticating with the server and fetching config ..", "正在连接服务端完成鉴权并获取配置 .."), func() (string, error) {
+		ctx, cancel := ctxTimeout(time.Minute)
+		defer cancel()
+		res, err := c.FetchClientConfig(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		return res.Message, nil
 	})
 }
 
 func (s *clientScreen) Update(a *App, msg tea.Msg) tea.Cmd {
-	inst, ok := a.eng.Store.Instance(s.id)
+	inst, ok := a.instance(s.id)
 	if !ok {
 		a.Pop()
 		return nil
 	}
 	switch m := msg.(type) {
 	case tickMsg:
-		if !a.eng.IsRunning(s.id) {
+		if !a.running(s.id) {
 			s.stats = nil
 		}
 		return statsCmd(a, s.id)
@@ -70,30 +76,23 @@ func (s *clientScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 		case "e":
 			return a.Push(clientForm(a, inst))
 		case "l":
-			name := inst.Name
-			return a.Push(newLogViewer(func() string { return T("Log: ", "日志：") + name }, a.eng.Logs(s.id).Lines))
+			return a.Push(newLogViewer(a, s.id, inst.Name))
 		case "m":
 			newMode := config.ModeXray
 			if inst.Client.Mode == config.ModeXray {
 				newMode = config.ModeDirect
 			}
-			err := a.eng.Store.Update(func(d *config.Data) error {
-				if in := d.Instance(s.id); in != nil {
-					in.Client.Mode = newMode
-				}
-				return nil
+			err := a.call(func(ctx context.Context, c ctl.Controller) error {
+				_, err := c.UpdateClient(ctx, s.id, ctl.ClientOptions{Mode: ctl.Ptr(string(newMode))})
+				return err
 			})
 			if err != nil {
 				a.Fail(err)
 				return nil
 			}
-			label := modeLabel(newMode)
-			if a.eng.IsRunning(s.id) {
-				return a.Run(fmt.Sprintf(T("switching to %q and reconnecting ...", "切换为「%s」并重启连接 ..."), label), func() (string, error) {
-					return fmt.Sprintf(T("switched to %q", "已切换为「%s」"), label), a.eng.Restart(s.id)
-				})
-			}
-			a.Flash(fmt.Sprintf(T("connection mode: %s", "连接方式已切换为「%s」"), label))
+			msg := fmt.Sprintf(T("connection mode: %s", "连接方式已切换为「%s」"), modeLabel(newMode))
+			a.Flash(msg)
+			return applyResult(a, s.id, msg)
 		}
 	}
 	return nil
@@ -112,7 +111,7 @@ func chainNames(a *App, ids []string) string {
 	}
 	var names []string
 	for _, id := range ids {
-		if n, ok := a.eng.Store.Node(id); ok {
+		if n, ok := a.node(id); ok {
 			names = append(names, n.Name)
 		} else {
 			names = append(names, sErr.Render(T("deleted node", "已删除节点")))
@@ -122,7 +121,7 @@ func chainNames(a *App, ids []string) string {
 }
 
 func (s *clientScreen) View(a *App) string {
-	inst, ok := a.eng.Store.Instance(s.id)
+	inst, ok := a.instance(s.id)
 	if !ok {
 		return "  " + T("instance not found", "实例不存在")
 	}
@@ -171,12 +170,12 @@ func (s *clientScreen) View(a *App) string {
 		{T("Fetched at", "获取时间"), rc.FetchedAt.Format("2006-01-02 15:04:05")},
 	}))
 
-	if a.eng.IsRunning(s.id) {
+	if a.running(s.id) {
 		b.WriteString("\n\n  " + section(T("Connection", "连接状态")) + "\n")
 		st, ok := s.stats[rc.ServerPublicKey]
 		switch {
 		case !ok:
-			b.WriteString(sDim.Render(T("     reading ...", "     正在读取 ...")))
+			b.WriteString(sDim.Render(T("     reading ..", "     正在读取 ..")))
 		case st.LatestHandshake.IsZero():
 			b.WriteString(sWarn.Render(T("     No handshake yet: check that the server is running and its ports are open, or switch the mode (m)",
 				"     尚未完成握手：检查服务端是否运行、端口是否放行，或尝试切换连接方式 (m)")))
@@ -201,7 +200,7 @@ func (s *clientScreen) View(a *App) string {
 
 func nodeOptions(a *App) []option {
 	var o []option
-	for _, n := range a.eng.Store.Nodes() {
+	for _, n := range a.snap.nodes {
 		o = append(o, option{n.ID, fmt.Sprintf("%s  (%s %s:%d)", n.Name, n.Protocol, n.Address, n.Port)})
 	}
 	return o
@@ -211,31 +210,29 @@ func clientForm(a *App, existing *config.Instance) *form {
 	isNew := existing == nil
 	inst := existing
 	if isNew {
-		var err error
-		inst, err = core.NewClientInstance()
-		if err != nil {
-			a.Fail(err)
-			inst = &config.Instance{Client: &config.ClientConfig{}}
+		inst = &config.Instance{
+			Name: uniqueName(a, "client"), Interface: nextInterface(a), Kind: config.KindClient,
+			Client: &config.ClientConfig{APIPort: defAPIPort, Mode: config.ModeDirect, LocalPort: 51821},
 		}
-		inst.Name = "client"
-		inst.Interface = nextInterface(a)
 	}
 	cc := inst.Client
 	isXray := func(f *form) bool { return f.choice("mode") == string(config.ModeXray) }
 
 	f := &form{title: T("New client", "新建客户端")}
 	if isNew {
-		f.note = T("After saving, the client immediately authenticates with the server using the access token and fetches its WireGuard / Xray config.",
-			"保存后会立即连接服务端，用接入令牌完成鉴权并获取 WireGuard / Xray 配置。")
+		f.note = T("After saving, the client immediately authenticates with the server using the access token and fetches its WireGuard / Xray config. A join URL (advwg://..) can be pasted into the server address field.",
+			"保存后会立即连接服务端，用接入令牌完成鉴权并获取 WireGuard / Xray 配置。可将接入串（advwg://..）直接粘贴到服务器地址一栏。")
 	} else {
 		f.title = T("Edit client: ", "编辑客户端：") + inst.Name
+		f.note = T("Changes are applied to the running connection automatically.", "修改会自动应用到运行中的连接。")
 	}
 	f.fields = []*field{
 		textF("name", T("Name", "实例名称"), inst.Name, T("A name for this instance (also reported to the server as the client name)",
 			"用于识别该实例的名称（也会作为客户端名称上报给服务端）")),
 		textF("iface", T("WG interface", "WG 接口名"), inst.Interface, T("WireGuard interface/tunnel name: letters, digits and _=+.-, at most 15 characters",
 			"WireGuard 接口/隧道名称：字母数字及 _=+.-，最长 15 字符")),
-		textF("host", T("Server address", "服务器地址"), cc.ServerHost, T("The server's public IP or domain name", "服务端的公网 IP 或域名")).
+		textF("host", T("Server address", "服务器地址"), cc.ServerHost, T("The server's public IP or domain name, or a join URL advwg://TOKEN@HOST:PORT?fp=.. (fills port, token and fingerprint)",
+			"服务端的公网 IP 或域名，或接入串 advwg://令牌@主机:端口?fp=..（自动填写端口、令牌和指纹）")).
 			placeholder(T("e.g. 203.0.113.10 or vpn.example.com", "例如 203.0.113.10 或 vpn.example.com")),
 		numF("api_port", T("Service port", "服务端口"), cc.APIPort, T("The server's Advanced-WG service port (default 7600)", "服务端 Advanced-WG 的服务端口（默认 7600）")),
 		textF("token", T("Access token", "接入令牌"), cc.Token, T("The access token shown on the server's instance page", "服务端详情页显示的接入令牌（鉴权信息）")),
@@ -249,84 +246,64 @@ func clientForm(a *App, existing *config.Instance) *form {
 			"dokodemo-door 在 127.0.0.1 上监听的 UDP 端口，WireGuard 的 Endpoint 将指向它")).when(isXray),
 		multiF("chain", T("Relay chain", "代理链"), nodeOptions(a), cc.Chain, T("up/down to move, space to toggle; selection order forms the chain: this host -> [1] -> [2] -> ... -> server. Config fetching also goes through this chain",
 			"上/下 移动，空格选择/取消；按选择顺序组成链：本机 -> [1] -> [2] -> ... -> 服务端。获取配置时也会经由该代理链")).when(isXray),
-		toggleF("autostart", T("Auto-start", "自动启动"), inst.AutoStart, T("Connect automatically when the program starts (TUI or daemon mode)",
-			"程序启动时（TUI 或 daemon 模式）自动连接")),
+		toggleF("autostart", T("Auto-start", "自动启动"), inst.AutoStart, T("Connect automatically when the service starts (or when the TUI starts in embedded mode)",
+			"服务启动时（或嵌入模式下 TUI 启动时）自动连接")),
 	}
 	id := inst.ID
 	f.submit = func(a *App, f *form) (tea.Cmd, error) {
-		name := f.str("name")
-		if name == "" {
-			return nil, errors.New(T("name must not be empty", "实例名称不能为空"))
-		}
-		iface := f.str("iface")
-		if !wg.ValidInterfaceName(iface) {
-			return nil, errors.New(T("invalid interface name: letters, digits and _=+.- only, at most 15 characters",
-				"WG 接口名无效：仅限字母数字及 _=+.-，最长 15 字符"))
-		}
-		host := strings.TrimSpace(strings.Trim(f.str("host"), "[]"))
-		if host == "" {
-			return nil, errors.New(T("server address must not be empty", "服务器地址不能为空"))
-		}
-		apiPort, err := f.port("api_port")
-		if err != nil {
-			return nil, err
-		}
-		token := f.str("token")
-		if token == "" {
-			return nil, errors.New(T("access token must not be empty", "接入令牌不能为空"))
-		}
-		fpv := api.NormalizeFingerprint(f.str("fp"))
-		if fpv != "" && len(fpv) != 64 {
-			return nil, errors.New(T("the fingerprint must be 64 hex characters (SHA-256), or empty", "证书指纹应为 64 位十六进制（SHA-256），或留空"))
-		}
-		mode := config.Mode(f.choice("mode"))
-		localPort := cc.LocalPort
-		if mode == config.ModeXray {
-			if localPort, err = f.port("local_port"); err != nil {
+		host, port, token, fp := f.str("host"), f.num("api_port"), f.str("token"), f.str("fp")
+		if strings.HasPrefix(strings.ToLower(host), ctl.JoinScheme+"://") {
+			j, err := ctl.ParseJoin(host)
+			if err != nil {
 				return nil, err
 			}
+			host, port, token = j.Host, j.Port, j.Token
+			if j.Fingerprint != "" {
+				fp = j.Fingerprint
+			}
 		}
-		var changedServer bool
-		err = a.eng.Store.Update(func(d *config.Data) error {
-			if d.InterfaceInUse(iface, id) {
-				return fmt.Errorf(T("interface name %s is already used by another instance", "接口名 %s 已被其它实例使用"), iface)
+		host = strings.Trim(host, "[]")
+		changedServer := !isNew && (host != cc.ServerHost || port != cc.APIPort)
+		if changedServer && fp == cc.Fingerprint {
+			fp = "" // different server: the old pin no longer applies
+		}
+		mode := f.choice("mode")
+		o := ctl.ClientOptions{
+			Name:        ctl.Ptr(f.str("name")),
+			Interface:   ctl.Ptr(f.str("iface")),
+			ServerHost:  ctl.Ptr(host),
+			APIPort:     ctl.Ptr(port),
+			Token:       ctl.Ptr(token),
+			Fingerprint: ctl.Ptr(fp),
+			Mode:        ctl.Ptr(mode),
+			AutoStart:   ctl.Ptr(f.flag("autostart")),
+		}
+		if mode == string(config.ModeXray) {
+			o.LocalPort = ctl.Ptr(f.num("local_port"))
+			o.Chain = ctl.Ptr(f.list("chain"))
+		}
+		var v *ctl.InstanceView
+		err := a.call(func(ctx context.Context, c ctl.Controller) (err error) {
+			if isNew {
+				v, err = c.CreateClient(ctx, o)
+			} else {
+				v, err = c.UpdateClient(ctx, id, o)
 			}
-			target := d.Instance(id)
-			if target == nil {
-				target = inst
-				d.Instances = append(d.Instances, target)
-			}
-			t := target.Client
-			changedServer = !isNew && (t.ServerHost != host || t.APIPort != apiPort)
-			if changedServer && fpv == t.Fingerprint {
-				fpv = "" // different server: the old pin no longer applies
-			}
-			target.Name, target.Interface, target.AutoStart = name, iface, f.flag("autostart")
-			t.ServerHost, t.APIPort, t.Token, t.Fingerprint = host, apiPort, token, fpv
-			t.Mode, t.LocalPort = mode, localPort
-			if mode == config.ModeXray {
-				t.Chain = f.list("chain")
-			}
-			if changedServer {
-				t.Received = nil
-			}
-			return nil
+			return err
 		})
 		if err != nil {
 			return nil, err
 		}
 		if isNew {
-			return a.Replace(&clientScreen{id: id, fetch: true}), nil
+			return a.Replace(&clientScreen{id: v.Instance.ID, fetch: true}), nil
 		}
 		a.Pop()
-		msg := T("saved", "已保存")
+		msg := T("saved ", "已保存 ") + v.Instance.Name
 		if changedServer {
 			msg += T("; server changed, press f to fetch the config again", "；服务器已更改，请按 f 重新获取配置")
-		} else if a.eng.IsRunning(id) {
-			msg += T(" (connected: disconnect and reconnect with s to apply)", "（连接中，按 s 断开后重新连接以应用修改）")
 		}
 		a.Flash(msg)
-		return nil, nil
+		return applyResult(a, id, msg), nil
 	}
 	return f
 }

@@ -5,15 +5,7 @@ package config
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"sync"
 	"time"
-
-	"advancedwg/internal/i18n"
 )
 
 const AppName = "advanced-wg"
@@ -36,13 +28,13 @@ const (
 
 // Peer is a client registered on a server.
 type Peer struct {
-	Name         string    `json:"name"`
-	PublicKey    string    `json:"public_key"`
-	PresharedKey string    `json:"preshared_key"`
-	IP           string    `json:"ip"`
-	RemoteAddr   string    `json:"remote_addr,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	LastSeen     time.Time `json:"last_seen"`
+	Name         string    `json:"name" yaml:"name"`
+	PublicKey    string    `json:"public_key" yaml:"public_key"`
+	PresharedKey string    `json:"preshared_key" yaml:"preshared_key"`
+	IP           string    `json:"ip" yaml:"ip"`
+	RemoteAddr   string    `json:"remote_addr,omitempty" yaml:"remote_addr,omitempty"`
+	CreatedAt    time.Time `json:"created_at" yaml:"created_at"`
+	LastSeen     time.Time `json:"last_seen" yaml:"last_seen"`
 }
 
 // ServerConfig is the configuration of a server instance.
@@ -121,6 +113,13 @@ type Instance struct {
 	CreatedAt time.Time     `json:"created_at"`
 	Server    *ServerConfig `json:"server,omitempty"`
 	Client    *ClientConfig `json:"client,omitempty"`
+
+	// Generation is the desired-state generation: it is incremented every time
+	// a change that affects the running instance is persisted.
+	Generation int64 `json:"generation,omitempty"`
+	// XrayAPIPort is the local (127.0.0.1) port of this instance's xray API.
+	// It is allocated once and then kept, so restarts do not change it.
+	XrayAPIPort int `json:"xray_api_port,omitempty"`
 }
 
 // Node is an outbound entry in the Xray node library.
@@ -235,137 +234,4 @@ func NewID() string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// DefaultDir is the default data directory; ADVANCED_WG_HOME overrides it.
-func DefaultDir() (string, error) {
-	if d := os.Getenv("ADVANCED_WG_HOME"); d != "" {
-		return d, nil
-	}
-	base, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(base, AppName), nil
-}
-
-// Store is the thread-safe persistent store. All read accessors return deep copies.
-type Store struct {
-	mu   sync.Mutex
-	dir  string
-	data Data
-}
-
-// Open opens (or initializes) a data directory.
-func Open(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	s := &Store{dir: dir}
-	b, err := os.ReadFile(s.statePath())
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		s.data = Data{Version: 1, Settings: Settings{XrayLogLevel: "warning", Language: i18n.EN}}
-		if err := s.save(); err != nil {
-			return nil, err
-		}
-	case err != nil:
-		return nil, err
-	default:
-		if err := json.Unmarshal(b, &s.data); err != nil {
-			return nil, fmt.Errorf(i18n.T("cannot parse %s: %w", "解析 %s 失败: %w"), s.statePath(), err)
-		}
-	}
-	return s, nil
-}
-
-func (s *Store) statePath() string { return filepath.Join(s.dir, "state.json") }
-
-// Dir is the data directory.
-func (s *Store) Dir() string { return s.dir }
-
-func (s *Store) save() error {
-	b, err := json.MarshalIndent(&s.data, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := s.statePath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.statePath())
-}
-
-// Update mutates the data under the lock and saves it. If fn fails, nothing is
-// saved and the in-memory changes are rolled back.
-func (s *Store) Update(fn func(d *Data) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	backup := clone(&s.data)
-	if err := fn(&s.data); err != nil {
-		s.data = *backup
-		return err
-	}
-	return s.save()
-}
-
-// Instances returns copies of all instances.
-func (s *Store) Instances() []*Instance {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]*Instance, 0, len(s.data.Instances))
-	for _, in := range s.data.Instances {
-		out = append(out, clone(in))
-	}
-	return out
-}
-
-// Instance returns a copy of one instance.
-func (s *Store) Instance(id string) (*Instance, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	in := s.data.Instance(id)
-	if in == nil {
-		return nil, false
-	}
-	return clone(in), true
-}
-
-// Nodes returns copies of all nodes.
-func (s *Store) Nodes() []*Node {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]*Node, 0, len(s.data.Nodes))
-	for _, n := range s.data.Nodes {
-		out = append(out, clone(n))
-	}
-	return out
-}
-
-// Node returns a copy of one node.
-func (s *Store) Node(id string) (*Node, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := s.data.Node(id)
-	if n == nil {
-		return nil, false
-	}
-	return clone(n), true
-}
-
-// Settings returns the global settings.
-func (s *Store) Settings() Settings {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.data.Settings
-}
-
-func clone[T any](v *T) *T {
-	if v == nil {
-		return nil
-	}
-	b, _ := json.Marshal(v)
-	out := new(T)
-	_ = json.Unmarshal(b, out)
-	return out
 }

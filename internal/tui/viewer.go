@@ -1,11 +1,47 @@
 package tui
 
 import (
+	"context"
 	"strings"
+	"sync"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+// logRing collects streamed log lines (written by the FollowLogs goroutine,
+// read by the viewer).
+type logRing struct {
+	mu    sync.Mutex
+	lines []string
+	max   int
+	err   error
+}
+
+func (r *logRing) add(l string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lines = append(r.lines, l)
+	if len(r.lines) > r.max {
+		r.lines = append(r.lines[:0:0], r.lines[len(r.lines)-r.max:]...)
+	}
+}
+
+func (r *logRing) fail(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
+}
+
+func (r *logRing) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := append([]string(nil), r.lines...)
+	if r.err != nil {
+		out = append(out, sErr.Render(T("[log stream ended: ", "[日志流已结束：")+r.err.Error()+"]"))
+	}
+	return out
+}
 
 // viewer is a scrollable text/log page.
 type viewer struct {
@@ -16,14 +52,37 @@ type viewer struct {
 	follow bool
 	ready  bool
 	lastW  int
+	cancel context.CancelFunc
 }
 
-func newLogViewer(title func() string, src func() []string) *viewer {
-	return &viewer{title: title, src: src, follow: true}
+// newLogViewer streams an instance's log (FollowLogs) until the page is closed.
+func newLogViewer(a *App, id, name string) *viewer {
+	ring := &logRing{max: 2000}
+	ctx, cancel := context.WithCancel(context.Background())
+	if c := a.ctl; c != nil {
+		go func() {
+			if err := c.FollowLogs(ctx, id, 500, ring.add); err != nil && ctx.Err() == nil {
+				ring.fail(err)
+			}
+		}()
+	}
+	return &viewer{
+		title:  func() string { return T("Log: ", "日志：") + name },
+		src:    ring.snapshot,
+		follow: true,
+		cancel: cancel,
+	}
 }
 
 func newTextViewer(title func() string, text func() string) *viewer {
 	return &viewer{title: title, src: func() []string { return strings.Split(text(), "\n") }, static: true}
+}
+
+// Close stops the log stream (called when the page leaves the stack).
+func (v *viewer) Close() {
+	if v.cancel != nil {
+		v.cancel()
+	}
 }
 
 func (v *viewer) Title() string { return v.title() }
@@ -70,7 +129,7 @@ func (v *viewer) Update(a *App, msg tea.Msg) tea.Cmd {
 	v.layout(a)
 	switch m := msg.(type) {
 	case tickMsg:
-		v.refresh() // also re-renders static text after a language switch
+		v.refresh() // picks up new log lines; also re-renders static text after a language switch
 		return nil
 	case tea.KeyMsg:
 		switch m.String() {

@@ -20,6 +20,18 @@ func logSection(level string) obj {
 	return obj{"loglevel": level}
 }
 
+// APIServices are the xray gRPC services enabled on the local API listener.
+var APIServices = []string{"HandlerService", "RoutingService", "StatsService"}
+
+// addAPI adds the local API listener (127.0.0.1 only) used for hot updates.
+func addAPI(cfg obj, port int) {
+	if port <= 0 {
+		return
+	}
+	cfg["api"] = obj{"tag": "api", "listen": fmt.Sprintf("127.0.0.1:%d", port), "services": APIServices}
+	cfg["stats"] = obj{}
+}
+
 // ServerParams are the server-side Xray inbound parameters.
 type ServerParams struct {
 	Port       int
@@ -31,6 +43,7 @@ type ServerParams struct {
 	SNI        string
 	ShortID    string
 	LogLevel   string
+	APIPort    int // 0 = no API listener
 }
 
 // BuildServerConfig builds the server config: VLESS inbound -> freedom outbound
@@ -63,6 +76,8 @@ func BuildServerConfig(p ServerParams) ([]byte, error) {
 			"streamSettings": stream,
 		}},
 		"outbounds": []any{
+			// The first outbound is the default one: unmatched traffic is dropped.
+			obj{"tag": "block", "protocol": "blackhole"},
 			obj{"tag": "to-wg", "protocol": "freedom", "settings": obj{
 				"redirect": fmt.Sprintf("127.0.0.1:%d", p.WGPort),
 				// Recent Xray versions make freedom block loopback/private targets by
@@ -76,6 +91,13 @@ func BuildServerConfig(p ServerParams) ([]byte, error) {
 				}},
 			}},
 		},
+		"routing": obj{"rules": []any{
+			obj{"type": "field", "ruleTag": "wg", "inboundTag": []string{"wg-in"}, "outboundTag": "to-wg"},
+		}},
+	}
+	addAPI(cfg, p.APIPort)
+	if err := finalize(cfg); err != nil {
+		return nil, err
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
@@ -88,6 +110,7 @@ type ClientParams struct {
 	Server     config.XrayParams
 	Chain      []*config.Node // first hop first
 	LogLevel   string
+	APIPort    int // 0 = no API listener
 }
 
 // ServerNode converts the server-provided Xray parameters into a node.
@@ -115,7 +138,8 @@ func BuildClientConfig(p ClientParams) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	outs = append(outs, obj{"tag": "direct", "protocol": "freedom"})
+	// The first outbound is the default one: unmatched traffic is dropped.
+	outs = append([]any{obj{"tag": "block", "protocol": "blackhole"}}, outs...)
 	cfg := obj{
 		"log": logSection(p.LogLevel),
 		"inbounds": []any{obj{
@@ -127,8 +151,12 @@ func BuildClientConfig(p ClientParams) ([]byte, error) {
 		}},
 		"outbounds": outs,
 		"routing": obj{"rules": []any{
-			obj{"type": "field", "inboundTag": []string{"wg-local"}, "outboundTag": "to-server"},
+			obj{"type": "field", "ruleTag": "wg", "inboundTag": []string{"wg-local"}, "outboundTag": "to-server"},
 		}},
+	}
+	addAPI(cfg, p.APIPort)
+	if err := finalize(cfg); err != nil {
+		return nil, err
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }

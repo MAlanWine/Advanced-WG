@@ -41,10 +41,16 @@ type field struct {
 	picked           []string
 	ocur             int
 	visible          func(f *form) bool
+	warn             func(f *form) string // optional dynamic warning shown instead of help
 }
 
 func (fl *field) when(fn func(f *form) bool) *field {
 	fl.visible = fn
+	return fl
+}
+
+func (fl *field) warning(fn func(f *form) string) *field {
+	fl.warn = fn
 	return fl
 }
 
@@ -197,6 +203,12 @@ func (f *form) port(key string) (int, error) {
 		return 0, fmt.Errorf(T("%q must be a port number between 1 and 65535", "「%s」需为 1-65535 之间的端口号"), fl.label)
 	}
 	return v, nil
+}
+
+// num is a number field's value (0 when empty; the engine validates ranges).
+func (f *form) num(key string) int {
+	v, _ := strconv.Atoi(f.str(key))
+	return v
 }
 
 func (f *form) intIn(key string, lo, hi int) (int, error) {
@@ -402,7 +414,16 @@ func (f *form) View(a *App) string {
 	}
 
 	foot := []string{""}
-	if h := f.fields[f.focus].help; h != "" {
+	cur := f.fields[f.focus]
+	warn := ""
+	if cur.warn != nil {
+		warn = cur.warn(f)
+	}
+	if warn != "" {
+		for _, l := range strings.Split(wrap(T("Warning: ", "注意：")+warn, a.w-6), "\n") {
+			foot = append(foot, "  "+sWarn.Render(l))
+		}
+	} else if h := cur.help; h != "" {
 		for _, l := range strings.Split(wrap(T("Tip: ", "提示：")+h, a.w-6), "\n") {
 			foot = append(foot, "  "+sDim.Render(l))
 		}

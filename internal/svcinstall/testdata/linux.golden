@@ -1,0 +1,101 @@
+######## case: default
+== Install plan (linux) ==
+Binary:                /usr/local/bin/advanced-wg  (copy of this executable)
+Data directory:        /var/lib/advanced-wg  (mode 0700)
+Control endpoint:      /run/advanced-wg/control.sock
+Service name:          advanced-wg
+Command line:          /usr/local/bin/advanced-wg --data /var/lib/advanced-wg service
+
+-- File: /etc/systemd/system/advanced-wg.service (mode 0644) --
+[Unit]
+Description=Advanced-WG service: runs WireGuard + Xray instances and serves the local control API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/advanced-wg --data /var/lib/advanced-wg service
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=30
+# directory of the control socket
+RuntimeDirectory=advanced-wg
+RuntimeDirectoryMode=0755
+LimitNOFILE=65535
+# Hardening that keeps WireGuard working: wg-quick changes routes,
+# firewall rules, sysctls and /etc/resolv.conf, so no ProtectSystem,
+# ProtectKernelTunables or device restrictions.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectControlGroups=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target
+-- end of file --
+
+Commands:
+  $ systemctl daemon-reload
+  $ systemctl enable advanced-wg
+  $ systemctl restart advanced-wg
+
+Notes:
+  - Logs: journalctl -u advanced-wg
+  - The data directory is created with mode 0700 (owner root).
+  - Only root can use the control socket (reinstall with --group NAME to allow a group).
+
+######## case: group, lang, custom data dir with a space, no start
+== Install plan (linux) ==
+Binary:                /usr/local/bin/advanced-wg  (copy of this executable)
+Data directory:        /srv/advanced wg  (mode 0700)
+Control endpoint:      /run/advanced-wg/control.sock
+Service name:          advanced-wg
+Command line:          /usr/local/bin/advanced-wg --data '/srv/advanced wg' --lang zh service --group awg
+
+-- File: /etc/systemd/system/advanced-wg.service (mode 0644) --
+[Unit]
+Description=Advanced-WG service: runs WireGuard + Xray instances and serves the local control API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/advanced-wg --data "/srv/advanced wg" --lang zh service --group awg
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=30
+# directory of the control socket
+RuntimeDirectory=advanced-wg
+RuntimeDirectoryMode=0755
+LimitNOFILE=65535
+# Hardening that keeps WireGuard working: wg-quick changes routes,
+# firewall rules, sysctls and /etc/resolv.conf, so no ProtectSystem,
+# ProtectKernelTunables or device restrictions.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectControlGroups=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target
+-- end of file --
+
+Commands:
+  $ systemctl daemon-reload
+  $ systemctl enable advanced-wg
+
+Notes:
+  - Logs: journalctl -u advanced-wg
+  - The data directory is created with mode 0700 (owner root).
+  - Members of group "awg" can use the TUI and command line without sudo (control socket mode 0660, root:awg).
+

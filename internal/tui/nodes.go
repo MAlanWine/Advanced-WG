@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"advancedwg/internal/config"
 	"advancedwg/internal/core"
+	"advancedwg/internal/ctl"
 	"advancedwg/internal/xray"
 )
 
@@ -33,7 +35,7 @@ func (s *nodesScreen) Help() string {
 }
 
 func (s *nodesScreen) refresh(a *App) {
-	s.nodes = a.eng.Store.Nodes()
+	s.nodes = a.snap.nodes
 	if s.cursor >= len(s.nodes) {
 		s.cursor = len(s.nodes) - 1
 	}
@@ -123,7 +125,7 @@ func (s *nodesScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 					}
 					return text
 				}, func() tea.Cmd {
-					if err := a.eng.Store.Update(func(d *config.Data) error { d.RemoveNode(id); return nil }); err != nil {
+					if err := a.call(func(ctx context.Context, c ctl.Controller) error { return c.DeleteNode(ctx, id) }); err != nil {
 						a.Fail(err)
 					} else {
 						a.Flash(T("node deleted", "已删除节点"))
@@ -138,7 +140,7 @@ func (s *nodesScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 
 func chainUsers(a *App, nodeID string) []string {
 	var out []string
-	for _, in := range a.eng.Store.Instances() {
+	for _, in := range a.instances() {
 		if in.Client == nil {
 			continue
 		}
@@ -227,13 +229,25 @@ func (s *importScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 			a.Pop()
 			return nil
 		case "ctrl+s":
-			added, errs := importNodes(a, s.ta.Value())
-			if added == 0 && len(errs) == 0 {
+			text := s.ta.Value()
+			if strings.TrimSpace(text) == "" {
 				a.Fail(errors.New(T("nothing to import", "没有可导入的内容")))
 				return nil
 			}
+			var res *ctl.ImportResult
+			err := a.call(func(ctx context.Context, c ctl.Controller) (err error) {
+				res, err = c.ImportNodes(ctx, text)
+				return err
+			})
+			if err != nil {
+				a.Fail(err)
+				if res != nil {
+					a.Pop() // the links were read but none was usable
+				}
+				return nil
+			}
 			a.Pop()
-			reportImport(a, added, errs)
+			reportImport(a, len(res.Added), res.Errors)
 			return nil
 		}
 	}
@@ -257,21 +271,7 @@ func indent(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-func importNodes(a *App, text string) (int, []error) {
-	nodes, errs := xray.ParseLinks(text)
-	if len(nodes) == 0 {
-		return 0, errs
-	}
-	if err := a.eng.Store.Update(func(d *config.Data) error {
-		d.Nodes = append(d.Nodes, nodes...)
-		return nil
-	}); err != nil {
-		return 0, append(errs, err)
-	}
-	return len(nodes), errs
-}
-
-func reportImport(a *App, added int, errs []error) {
+func reportImport(a *App, added int, errs []string) {
 	if len(errs) == 0 {
 		a.Flash(fmt.Sprintf(T("imported %d node(s)", "已导入 %d 个节点"), added))
 		return
@@ -294,21 +294,24 @@ func subscriptionForm() *form {
 			return nil, errors.New(T("the URL must start with http:// or https://", "订阅地址需以 http:// 或 https:// 开头"))
 		}
 		a.Pop()
-		return a.Run(T("downloading subscription ...", "正在下载订阅 ..."), func() (string, error) {
-			body, err := xray.FetchSubscription(context.Background(), u)
+		c := a.ctl
+		return a.Run(T("downloading subscription ..", "正在下载订阅 .."), func() (string, error) {
+			ctx, cancel := ctxTimeout(time.Minute)
+			defer cancel()
+			body, err := xray.FetchSubscription(ctx, u)
 			if err != nil {
 				return "", err
 			}
-			added, errs := importNodes(a, body)
-			if added == 0 {
-				if len(errs) > 0 {
-					return "", fmt.Errorf(T("no recognizable nodes in the subscription: %v", "订阅中没有可识别的节点：%v"), errs[0])
+			res, err := c.ImportNodes(ctx, body)
+			if err != nil || res == nil || len(res.Added) == 0 {
+				if err != nil {
+					return "", fmt.Errorf(T("no recognizable nodes in the subscription: %v", "订阅中没有可识别的节点：%v"), err)
 				}
 				return "", errors.New(T("no recognizable nodes in the subscription", "订阅中没有可识别的节点"))
 			}
-			msg := fmt.Sprintf(T("imported %d node(s) from the subscription", "已从订阅导入 %d 个节点"), added)
-			if len(errs) > 0 {
-				msg += fmt.Sprintf(T(" (%d unrecognized entries skipped)", "（%d 条无法识别已跳过）"), len(errs))
+			msg := fmt.Sprintf(T("imported %d node(s) from the subscription", "已从订阅导入 %d 个节点"), len(res.Added))
+			if len(res.Errors) > 0 {
+				msg += fmt.Sprintf(T(" (%d unrecognized entries skipped)", "（%d 条无法识别已跳过）"), len(res.Errors))
 			}
 			return msg, nil
 		}), nil
@@ -333,7 +336,7 @@ func nodeForm(existing *config.Node) *form {
 	n := existing
 	isNew := n == nil
 	if isNew {
-		n = &config.Node{ID: config.NewID(), Protocol: "vless", Network: "tcp", Security: "tls", Port: 443}
+		n = &config.Node{Protocol: "vless", Network: "tcp", Security: "tls", Port: 443} // the ID is assigned on save
 	}
 	in := func(v string, set ...string) bool {
 		for _, x := range set {
@@ -438,21 +441,15 @@ func nodeForm(existing *config.Node) *form {
 				out.PublicKey, out.ShortID, out.SpiderX = f.str("pbk"), f.str("sid"), f.str("spx")
 			}
 		}
-		if _, err := xray.NodeOutbound(out, "check"); err != nil {
-			return nil, err
-		}
-		if err := a.eng.Store.Update(func(d *config.Data) error {
-			if cur := d.Node(out.ID); cur != nil {
-				*cur = *out
-			} else {
-				d.Nodes = append(d.Nodes, out)
-			}
-			return nil
+		var saved *config.Node
+		if err := a.call(func(ctx context.Context, c ctl.Controller) (err error) {
+			saved, err = c.SaveNode(ctx, out)
+			return err
 		}); err != nil {
 			return nil, err
 		}
 		a.Pop()
-		a.Flash(T("saved node ", "已保存节点 ") + out.Name)
+		a.Flash(T("saved node ", "已保存节点 ") + saved.Name)
 		return nil, nil
 	}
 	return f

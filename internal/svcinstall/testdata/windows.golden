@@ -1,0 +1,73 @@
+######## case: default
+== Install plan (windows) ==
+Binary:                C:\Program Files\Advanced-WG\advanced-wg.exe  (copy of this executable)
+Data directory:        C:\ProgramData\advanced-wg
+Data directory ACL:    D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)
+Control endpoint:      \\.\pipe\advanced-wg
+Service name:          advanced-wg
+Command line:          "C:\Program Files\Advanced-WG\advanced-wg.exe" --data C:\ProgramData\advanced-wg service
+
+-- Windows service parameters --
+Display name:          Advanced-WG
+Description:           Advanced-WG service: runs WireGuard + Xray instances and serves the local control API
+Start type:            automatic
+Account:               LocalSystem
+Executable:            C:\Program Files\Advanced-WG\advanced-wg.exe
+Arguments:             --data C:\ProgramData\advanced-wg service
+Recovery:              restart after 5s, restart after 10s, restart after 30s
+Reset failures after:  1d
+Add to system PATH:    C:\Program Files\Advanced-WG
+
+Prepare (errors ignored, removes a previous installation):
+  $ sc.exe stop advanced-wg
+
+Commands:
+  $ sc.exe create advanced-wg binPath= "\"C:\Program Files\Advanced-WG\advanced-wg.exe\" --data C:\ProgramData\advanced-wg service" start= auto obj= LocalSystem DisplayName= Advanced-WG
+  $ sc.exe description advanced-wg "Advanced-WG service: runs WireGuard + Xray instances and serves the local control API"
+  $ sc.exe failure advanced-wg reset= 86400 actions= restart/5000/restart/10000/restart/30000
+  $ sc.exe failureflag advanced-wg 1
+  $ sc.exe start advanced-wg
+
+Notes:
+  - The commands above are sc.exe equivalents; install calls the service control manager API directly (an existing service is stopped and updated in place).
+  - Adds C:\Program Files\Advanced-WG to the system PATH (HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment) and broadcasts WM_SETTINGCHANGE.
+  - Data directory ACL (SDDL): D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA) = full control for SYSTEM and Administrators only, inherited.
+  - Logs: <data dir>\service.log (truncated at 5 MB)
+  - Only elevated Administrators and SYSTEM can use the control pipe.
+
+######## case: lang, custom data dir with a space, no start
+== Install plan (windows) ==
+Binary:                C:\Program Files\Advanced-WG\advanced-wg.exe  (copy of this executable)
+Data directory:        D:\AWG Data
+Data directory ACL:    D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)
+Control endpoint:      \\.\pipe\advanced-wg
+Service name:          advanced-wg
+Command line:          "C:\Program Files\Advanced-WG\advanced-wg.exe" --data "D:\AWG Data" --lang zh service
+
+-- Windows service parameters --
+Display name:          Advanced-WG
+Description:           Advanced-WG service: runs WireGuard + Xray instances and serves the local control API
+Start type:            automatic
+Account:               LocalSystem
+Executable:            C:\Program Files\Advanced-WG\advanced-wg.exe
+Arguments:             --data "D:\AWG Data" --lang zh service
+Recovery:              restart after 5s, restart after 10s, restart after 30s
+Reset failures after:  1d
+Add to system PATH:    C:\Program Files\Advanced-WG
+
+Prepare (errors ignored, removes a previous installation):
+  $ sc.exe stop advanced-wg
+
+Commands:
+  $ sc.exe create advanced-wg binPath= "\"C:\Program Files\Advanced-WG\advanced-wg.exe\" --data \"D:\AWG Data\" --lang zh service" start= auto obj= LocalSystem DisplayName= Advanced-WG
+  $ sc.exe description advanced-wg "Advanced-WG service: runs WireGuard + Xray instances and serves the local control API"
+  $ sc.exe failure advanced-wg reset= 86400 actions= restart/5000/restart/10000/restart/30000
+  $ sc.exe failureflag advanced-wg 1
+
+Notes:
+  - The commands above are sc.exe equivalents; install calls the service control manager API directly (an existing service is stopped and updated in place).
+  - Adds C:\Program Files\Advanced-WG to the system PATH (HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment) and broadcasts WM_SETTINGCHANGE.
+  - Data directory ACL (SDDL): D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA) = full control for SYSTEM and Administrators only, inherited.
+  - Logs: <data dir>\service.log (truncated at 5 MB)
+  - Only elevated Administrators and SYSTEM can use the control pipe.
+

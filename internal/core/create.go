@@ -16,7 +16,7 @@ import (
 )
 
 // Version is the program version.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // NewToken returns a random access token.
 func NewToken() string {

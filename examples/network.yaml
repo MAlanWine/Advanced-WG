@@ -1,0 +1,100 @@
+# Advanced-WG declarative network file.
+#
+#   advanced-wg apply -f network.yaml [--dry-run] [--prune] [--json]
+#   advanced-wg export [-o network.yaml] [--include-secrets]
+#
+# How it works:
+#   - Servers, clients and nodes are matched with existing entries by name
+#     (case-insensitive). Entries that do not exist yet are created.
+#   - A field that is left out is not changed (or takes its default when the
+#     entry is created). Applying the same file again changes nothing.
+#   - --prune deletes instances and nodes that are not in this file (running
+#     instances are stopped first).
+#   - Everything is applied in one transaction: if one entry is invalid,
+#     nothing is changed. Order: settings, nodes, servers, clients, so a
+#     client's chain can name nodes defined in the same file.
+#   - --dry-run only prints the planned changes.
+#   - Secrets (tokens, private keys, TLS certificate/key, REALITY private key
+#     and short ID, Xray UUID, server peers, node uuid/password) are only
+#     written by `export --include-secrets`. When present they are applied and
+#     the public values (WireGuard public key, certificate fingerprint,
+#     REALITY public key) are derived from them; when absent the current
+#     values are kept (a new server generates its own).
+#
+# Usually one machine runs either a server or clients; both are shown here.
+# All addresses, domains and tokens below are documentation examples.
+
+settings:
+  # xray_path: /usr/local/bin/xray      # empty = auto-detect
+  # wg_quick_path: /usr/bin/wg-quick    # Windows: path of wireguard.exe
+  # wg_path: /usr/bin/wg
+  xray_log_level: warning               # warning | info | debug | error | none
+  language: en                          # en | zh
+
+servers:
+  - name: edge-server
+    interface: awg0                     # WireGuard interface (default: first free awgN)
+    api_port: 7600                      # TCP, config distribution service (HTTPS, pinned cert)
+    wg_port: 51820                      # UDP, WireGuard
+    subnet: 10.66.0.0/24                # VPN subnet; the server is .1
+    mtu: 1420
+    autostart: true                     # start together with the service
+    xray:
+      enabled: true                     # accept WireGuard carried over Xray (VLESS)
+      port: 8443                        # TCP
+      security: reality                 # reality | none (none: LAN / testing only)
+      reality_dest: www.example.com:443 # REALITY target (a real TLS 1.3 site)
+      reality_sni: www.example.com
+    # Secrets, written by `export --include-secrets` (omit to keep/generate):
+    # token: EXAMPLE-server-token-not-real
+    # private_key: <WireGuard private key, base64>
+    # tls_cert: |
+    #   -----BEGIN CERTIFICATE-----
+    #   ...
+    # tls_key: |
+    #   -----BEGIN EC PRIVATE KEY-----
+    #   ...
+    # xray_uuid: 00000000-0000-4000-8000-000000000000
+    # reality_private_key: <x25519 private key, base64url>
+    # reality_short_id: 0123456789abcdef
+    # peers: [...]                      # registered clients
+
+clients:
+  # A client that joins with a join URL (from `advanced-wg server join-url`).
+  # The URL fills server, api_port, token and fingerprint; fields given
+  # explicitly win over it.
+  - name: laptop
+    interface: awg1
+    join: advwg://EXAMPLE-join-token-not-real@203.0.113.1:7600?fp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    mode: direct                        # direct | xray
+    fetch: true                         # fetch the config from the server if there is none yet
+    autostart: true
+
+  # A client with explicit fields, reaching the server over Xray through a
+  # two-hop relay chain.
+  - name: office
+    interface: awg2
+    server: 203.0.113.1
+    api_port: 7600
+    token_file: secrets/office.token    # relative to this file; or token_env: VAR_NAME, or token: ...
+    # fingerprint: <sha256 hex>         # optional; empty = trust and pin on first fetch
+    mode: xray
+    local_port: 51822                   # local UDP port WireGuard sends to (xray mode)
+    chain: [hop-link, hop-socks]        # node names, first hop first
+    autostart: false
+    # private_key: <WireGuard private key, base64>   # secret
+
+nodes:
+  # A node given as a share link (vless:// vmess:// trojan:// ss:// socks://
+  # http://). The entry name overrides the name in the link; explicit fields
+  # next to the link override its values.
+  - name: hop-link
+    link: vless://00000000-0000-4000-8000-000000000001@203.0.113.10:443?encryption=none&security=reality&sni=www.example.com&fp=chrome&pbk=EXAMPLEpublicKEYexamplePUBLICkeyEXAMPLE0000&sid=0123abcd&type=tcp&flow=xtls-rprx-vision#example
+
+  # A node given as explicit fields.
+  - name: hop-socks
+    protocol: socks                     # vless vmess trojan shadowsocks socks http
+    address: 203.0.113.20
+    port: 1080
+    username: demo
+    password: example-password-not-real # secret

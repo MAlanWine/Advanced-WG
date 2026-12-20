@@ -1,0 +1,921 @@
+package core
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/net/proxy"
+
+	"advancedwg/internal/api"
+	"advancedwg/internal/config"
+	"advancedwg/internal/ctl"
+	"advancedwg/internal/i18n"
+	"advancedwg/internal/logbuf"
+	"advancedwg/internal/wg"
+	"advancedwg/internal/xray"
+)
+
+// mutate persists a change (under the store's file lock), increments the
+// Generation of every instance whose runtime model changed and wakes the
+// apply queues of those that are running.
+func (e *Engine) mutate(fn func(d *config.Data) error) ([]string, error) {
+	var changed []string
+	err := e.Store.Update(func(d *config.Data) error {
+		before := map[string]string{}
+		for _, in := range d.Instances {
+			before[in.ID] = runtimeKey(d, in)
+		}
+		if err := fn(d); err != nil {
+			return err
+		}
+		for _, in := range d.Instances {
+			if k := runtimeKey(d, in); k != before[in.ID] {
+				in.Generation++
+				changed = append(changed, in.ID)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range changed {
+		e.mu.Lock()
+		rt := e.rts[id]
+		e.mu.Unlock()
+		if rt != nil {
+			rt.kickApply()
+		}
+	}
+	return changed, nil
+}
+
+func usage(format string, a ...any) error { return ctl.Errorf(ctl.CodeUsage, format, a...) }
+func usageMsg(msg string) error           { return ctl.New(ctl.CodeUsage, msg) }
+func conflictMsg(msg string) error        { return ctl.New(ctl.CodeConflict, msg) }
+func conflict(format string, a ...any) error {
+	return ctl.Errorf(ctl.CodeConflict, format, a...)
+}
+
+func validPort(v int, label string) error {
+	if v < 1 || v > 65535 {
+		return usage(T("%s must be between 1 and 65535", "%s 必须在 1~65535 之间"), label)
+	}
+	return nil
+}
+
+// NextInterface returns the first free "awgN" interface name.
+func NextInterface(d *config.Data) string {
+	used := map[string]bool{}
+	for _, in := range d.Instances {
+		used[in.Interface] = true
+	}
+	for i := 0; ; i++ {
+		n := "awg" + strconv.Itoa(i)
+		if !used[n] {
+			return n
+		}
+	}
+}
+
+func checkNameAndIface(d *config.Data, in *config.Instance) error {
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		return usageMsg(T("name must not be empty", "实例名称不能为空"))
+	}
+	for _, o := range d.Instances {
+		if o.ID != in.ID && strings.EqualFold(o.Name, in.Name) {
+			return conflict(T("an instance named %q already exists", "已存在名为「%s」的实例"), in.Name)
+		}
+	}
+	if in.Interface == "" {
+		in.Interface = NextInterface(d)
+	}
+	if !wg.ValidInterfaceName(in.Interface) {
+		return usage(T("invalid interface name %q: letters, digits and _=+.- only, at most 15 characters",
+			"WG 接口名「%s」无效：仅限字母数字及 _=+.-，最长 15 字符"), in.Interface)
+	}
+	if d.InterfaceInUse(in.Interface, in.ID) {
+		return conflict(T("interface name %s is already used by another instance", "接口名 %s 已被其它实例使用"), in.Interface)
+	}
+	return nil
+}
+
+// portConflicts checks the ports of in against every other instance.
+func portConflicts(d *config.Data, in *config.Instance) error {
+	type use struct{ proto, what string }
+	var mine []struct {
+		port int
+		u    use
+	}
+	add := func(p int, proto, what string) {
+		if p > 0 {
+			mine = append(mine, struct {
+				port int
+				u    use
+			}{p, use{proto, what}})
+		}
+	}
+	collect := func(o *config.Instance, f func(p int, proto, what string)) {
+		if o.Server != nil {
+			f(o.Server.APIPort, "tcp", T("service port", "服务端口"))
+			f(o.Server.WGPort, "udp", T("WireGuard port", "WireGuard 端口"))
+			if o.Server.XrayEnabled {
+				f(o.Server.XrayPort, "tcp", T("Xray port", "Xray 端口"))
+			}
+		}
+		if o.Client != nil && o.Client.Mode == config.ModeXray {
+			f(o.Client.LocalPort, "udp", T("local port", "本地转发端口"))
+		}
+	}
+	collect(in, add)
+	for i := range mine {
+		for j := i + 1; j < len(mine); j++ {
+			if mine[i].port == mine[j].port && mine[i].u.proto == mine[j].u.proto {
+				return conflict(T("%s and %s use the same %s port %d", "%s 与 %s 使用了相同的 %s 端口 %d"),
+					mine[i].u.what, mine[j].u.what, strings.ToUpper(mine[i].u.proto), mine[i].port)
+			}
+		}
+	}
+	for _, o := range d.Instances {
+		if o.ID == in.ID {
+			continue
+		}
+		var err error
+		collect(o, func(p int, proto, what string) {
+			for _, m := range mine {
+				if err == nil && m.port == p && m.u.proto == proto {
+					err = conflict(T("%s %d (%s) is already used by instance %q", "%s %d（%s）已被实例「%s」使用"),
+						m.u.what, p, strings.ToUpper(proto), o.Name)
+				}
+			}
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyServerOptions validates and applies o to a server instance in d.
+func applyServerOptions(d *config.Data, in *config.Instance, o ctl.ServerOptions) error {
+	sc := in.Server
+	if o.Name != nil {
+		in.Name = *o.Name
+	}
+	if o.Interface != nil {
+		in.Interface = strings.TrimSpace(*o.Interface)
+	}
+	if err := checkNameAndIface(d, in); err != nil {
+		return err
+	}
+	if o.APIPort != nil {
+		if err := validPort(*o.APIPort, T("service port", "服务端口")); err != nil {
+			return err
+		}
+		sc.APIPort = *o.APIPort
+	}
+	if o.WGPort != nil {
+		if err := validPort(*o.WGPort, T("WireGuard port", "WireGuard 端口")); err != nil {
+			return err
+		}
+		sc.WGPort = *o.WGPort
+	}
+	if o.Subnet != nil {
+		pfx, err := ValidateSubnet(strings.TrimSpace(*o.Subnet))
+		if err != nil {
+			return ctl.Wrap(ctl.CodeUsage, err)
+		}
+		if len(sc.Peers) > 0 && sc.Subnet != pfx.String() {
+			if old, err := netip.ParsePrefix(sc.Subnet); err != nil || old.Masked() != pfx {
+				return conflictMsg(T("the subnet cannot be changed while clients exist; remove all clients first",
+					"已有客户端时不能修改网段，请先移除所有客户端"))
+			}
+		}
+		sc.Subnet = pfx.String()
+	}
+	if o.MTU != nil {
+		mtu := *o.MTU
+		if mtu == 0 {
+			mtu = 1420
+		}
+		if mtu < 1280 || mtu > 9000 {
+			return usageMsg(T("MTU must be between 1280 and 9000", "MTU 必须在 1280~9000 之间"))
+		}
+		sc.MTU = mtu
+	}
+	if o.XrayEnabled != nil {
+		sc.XrayEnabled = *o.XrayEnabled
+	}
+	if o.XrayPort != nil {
+		if err := validPort(*o.XrayPort, T("Xray port", "Xray 端口")); err != nil {
+			return err
+		}
+		sc.XrayPort = *o.XrayPort
+	}
+	if o.XraySecurity != nil {
+		s := strings.ToLower(strings.TrimSpace(*o.XraySecurity))
+		if s != "reality" && s != "none" {
+			return usageMsg(T("Xray security must be reality or none", "Xray 安全层只能是 reality 或 none"))
+		}
+		sc.XraySecurity = s
+	}
+	if o.RealityDest != nil {
+		sc.RealityDest = strings.TrimSpace(*o.RealityDest)
+	}
+	if o.RealitySNI != nil {
+		sc.RealitySNI = strings.TrimSpace(*o.RealitySNI)
+	}
+	if o.AutoStart != nil {
+		in.AutoStart = *o.AutoStart
+	}
+	if sc.XrayEnabled {
+		if sc.XrayPort == sc.APIPort {
+			return conflictMsg(T("Xray port conflicts with the service port (both TCP)", "Xray 端口与服务端口冲突（都是 TCP）"))
+		}
+		if sc.XraySecurity == "reality" {
+			if _, _, err := net.SplitHostPort(sc.RealityDest); err != nil {
+				return usageMsg(T("REALITY target must be host:port, e.g. www.microsoft.com:443", "REALITY 目标需为 host:port 格式，如 www.microsoft.com:443"))
+			}
+			if sc.RealitySNI == "" {
+				return usageMsg(T("REALITY SNI must not be empty", "REALITY SNI 不能为空"))
+			}
+		}
+	}
+	return portConflicts(d, in)
+}
+
+// PlainVLESSWarning is shown when a server's Xray uses no security layer.
+func PlainVLESSWarning() string {
+	return T("Xray security \"none\" is only suitable for a LAN or for testing: Xray refuses plain VLESS to public addresses, so clients on the Internet must use REALITY",
+		"Xray 安全层「无」仅适用于内网或测试：Xray 拒绝向公网地址发起无加密的 VLESS 连接，经互联网连接的客户端必须使用 REALITY")
+}
+
+// CreateServer implements ctl.Controller.
+func (e *Engine) CreateServer(ctx context.Context, o ctl.ServerOptions) (*ctl.InstanceView, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	in, err := NewServerInstance()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := e.mutate(func(d *config.Data) error {
+		if err := applyServerOptions(d, in, o); err != nil {
+			return err
+		}
+		allocAPIPort(d, in)
+		d.Instances = append(d.Instances, in)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	cur, _ := e.Store.Instance(in.ID)
+	return e.view(cur), nil
+}
+
+// UpdateServer implements ctl.Controller.
+func (e *Engine) UpdateServer(ctx context.Context, ref string, o ctl.ServerOptions) (*ctl.InstanceView, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	var id string
+	if _, err := e.mutate(func(d *config.Data) error {
+		in, err := findInstance(d, ref)
+		if err != nil {
+			return err
+		}
+		if in.Kind != config.KindServer {
+			return usage(T("%q is not a server instance", "「%s」不是服务端实例"), in.Name)
+		}
+		id = in.ID
+		return applyServerOptions(d, in, o)
+	}); err != nil {
+		return nil, err
+	}
+	cur, _ := e.Store.Instance(id)
+	return e.view(cur), nil
+}
+
+// applyClientOptions validates and applies o to a client instance in d.
+func applyClientOptions(d *config.Data, in *config.Instance, o ctl.ClientOptions, isNew bool) error {
+	cc := in.Client
+	if o.Name != nil {
+		in.Name = *o.Name
+	}
+	if o.Interface != nil {
+		in.Interface = strings.TrimSpace(*o.Interface)
+	}
+	if err := checkNameAndIface(d, in); err != nil {
+		return err
+	}
+	oldHost, oldPort := cc.ServerHost, cc.APIPort
+	if o.ServerHost != nil {
+		cc.ServerHost = strings.Trim(strings.TrimSpace(*o.ServerHost), "[]")
+	}
+	if cc.ServerHost == "" {
+		return usageMsg(T("server address must not be empty", "服务器地址不能为空"))
+	}
+	if o.APIPort != nil {
+		if err := validPort(*o.APIPort, T("service port", "服务端口")); err != nil {
+			return err
+		}
+		cc.APIPort = *o.APIPort
+	}
+	if o.Token != nil {
+		cc.Token = strings.TrimSpace(*o.Token)
+	}
+	if cc.Token == "" {
+		return usageMsg(T("access token must not be empty", "接入令牌不能为空"))
+	}
+	serverChanged := !isNew && (oldHost != cc.ServerHost || oldPort != cc.APIPort)
+	if serverChanged {
+		cc.Received = nil
+		cc.Fingerprint = "" // the old pin belongs to the old server
+	}
+	if o.Fingerprint != nil {
+		fp := api.NormalizeFingerprint(*o.Fingerprint)
+		if fp != "" && len(fp) != 64 {
+			return usageMsg(T("the fingerprint must be 64 hex characters (SHA-256), or empty", "证书指纹应为 64 位十六进制（SHA-256），或留空"))
+		}
+		cc.Fingerprint = fp
+	}
+	if o.Mode != nil {
+		m := config.Mode(strings.ToLower(strings.TrimSpace(*o.Mode)))
+		if m != config.ModeDirect && m != config.ModeXray {
+			return usageMsg(T("mode must be direct or xray", "连接方式只能是 direct 或 xray"))
+		}
+		cc.Mode = m
+	}
+	if o.LocalPort != nil {
+		if err := validPort(*o.LocalPort, T("local port", "本地转发端口")); err != nil {
+			return err
+		}
+		cc.LocalPort = *o.LocalPort
+	}
+	if o.Chain != nil {
+		ids := []string{}
+		for _, ref := range *o.Chain {
+			ref = strings.TrimSpace(ref)
+			if ref == "" {
+				continue
+			}
+			n, err := findNode(d, ref)
+			if err != nil {
+				return err
+			}
+			ids = append(ids, n.ID)
+		}
+		cc.Chain = ids
+	}
+	if o.AutoStart != nil {
+		in.AutoStart = *o.AutoStart
+	}
+	if cc.Mode == config.ModeXray && cc.Received != nil && cc.Received.Xray != nil {
+		if err := CheckPlainVLESS(cc.Received.Xray.Security, cc.ServerHost); err != nil {
+			return err
+		}
+	}
+	return portConflicts(d, in)
+}
+
+// CreateClient implements ctl.Controller.
+func (e *Engine) CreateClient(ctx context.Context, o ctl.ClientOptions) (*ctl.InstanceView, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	in, err := NewClientInstance()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := e.mutate(func(d *config.Data) error {
+		if err := applyClientOptions(d, in, o, true); err != nil {
+			return err
+		}
+		allocAPIPort(d, in)
+		d.Instances = append(d.Instances, in)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	cur, _ := e.Store.Instance(in.ID)
+	return e.view(cur), nil
+}
+
+// UpdateClient implements ctl.Controller.
+func (e *Engine) UpdateClient(ctx context.Context, ref string, o ctl.ClientOptions) (*ctl.InstanceView, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	var id string
+	if _, err := e.mutate(func(d *config.Data) error {
+		in, err := findInstance(d, ref)
+		if err != nil {
+			return err
+		}
+		if in.Kind != config.KindClient {
+			return usage(T("%q is not a client instance", "「%s」不是客户端实例"), in.Name)
+		}
+		id = in.ID
+		return applyClientOptions(d, in, o, false)
+	}); err != nil {
+		return nil, err
+	}
+	cur, _ := e.Store.Instance(id)
+	return e.view(cur), nil
+}
+
+// SetAutoStart implements ctl.Controller.
+func (e *Engine) SetAutoStart(ctx context.Context, ref string, on bool) (*ctl.InstanceView, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	var id string
+	if _, err := e.mutate(func(d *config.Data) error {
+		in, err := findInstance(d, ref)
+		if err != nil {
+			return err
+		}
+		id = in.ID
+		in.AutoStart = on
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	cur, _ := e.Store.Instance(id)
+	return e.view(cur), nil
+}
+
+// DeleteInstance implements ctl.Controller.
+func (e *Engine) DeleteInstance(ctx context.Context, ref string) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	in, err := e.resolve(ref)
+	if err != nil {
+		return err
+	}
+	if !e.offline() {
+		if err := e.stopID(in.ID); err != nil {
+			return err
+		}
+	}
+	if _, err := e.mutate(func(d *config.Data) error { d.RemoveInstance(in.ID); return nil }); err != nil {
+		return err
+	}
+	_ = os.Remove(e.wgConfPath(in.Interface))
+	_ = os.Remove(e.xrayConfPath(in.ID, ""))
+	e.mu.Lock()
+	delete(e.logs, in.ID)
+	e.mu.Unlock()
+	return nil
+}
+
+// ---------------------------------------------------------------- server ops
+
+// registrar implements api.Handler.
+type registrar struct {
+	e  *Engine
+	id string
+}
+
+func (r *registrar) Register(req api.RegisterRequest, remoteIP string) (*config.ReceivedConfig, error) {
+	if !wg.ValidKey(req.PublicKey) {
+		return nil, &api.BadRequestError{Msg: "invalid WireGuard public key"}
+	}
+	name := strings.TrimSpace(req.Name)
+	if len(name) > 64 {
+		name = name[:64]
+	}
+	if name == "" {
+		name = remoteIP
+	}
+	var rc *config.ReceivedConfig
+	_, err := r.e.mutate(func(d *config.Data) error {
+		inst := d.Instance(r.id)
+		if inst == nil || inst.Server == nil {
+			return errors.New("instance not found")
+		}
+		sc := inst.Server
+		if subtle.ConstantTimeCompare([]byte(req.Token), []byte(sc.Token)) != 1 {
+			return api.ErrUnauthorized
+		}
+		pfx, err := ValidateSubnet(sc.Subnet)
+		if err != nil {
+			return err
+		}
+		var peer *config.Peer
+		for i := range sc.Peers {
+			if sc.Peers[i].PublicKey == req.PublicKey {
+				peer = &sc.Peers[i]
+			}
+		}
+		now := time.Now()
+		if peer == nil {
+			used := map[string]bool{}
+			for _, p := range sc.Peers {
+				used[p.IP] = true
+			}
+			ip, err := allocateIP(pfx, used)
+			if err != nil {
+				return err
+			}
+			psk, err := wg.GeneratePSK()
+			if err != nil {
+				return err
+			}
+			sc.Peers = append(sc.Peers, config.Peer{Name: name, PublicKey: req.PublicKey, PresharedKey: psk, IP: ip.String(), CreatedAt: now})
+			peer = &sc.Peers[len(sc.Peers)-1]
+		} else {
+			peer.Name = name
+		}
+		peer.LastSeen = now
+		peer.RemoteAddr = remoteIP
+		rc = &config.ReceivedConfig{
+			Address:         peer.IP + "/" + strconv.Itoa(pfx.Bits()),
+			ServerIP:        serverAddr(pfx).String(),
+			Subnet:          pfx.String(),
+			ServerPublicKey: sc.PublicKey,
+			PresharedKey:    peer.PresharedKey,
+			WGPort:          sc.WGPort,
+			MTU:             sc.MTU,
+			Keepalive:       25,
+		}
+		if sc.XrayEnabled {
+			rc.Xray = &config.XrayParams{
+				Port: sc.XrayPort, Protocol: "vless", UUID: sc.XrayUUID, Security: sc.XraySecurity,
+				PublicKey: sc.RealityPublicKey, SNI: sc.RealitySNI, ShortID: sc.RealityShortID, Fingerprint: "chrome",
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rc, nil
+}
+
+func matchPeer(p config.Peer, ref string) bool {
+	return p.PublicKey == ref || p.IP == ref || strings.EqualFold(p.Name, ref)
+}
+
+// RemovePeer implements ctl.Controller (peer = name, VPN IP or public key).
+func (e *Engine) RemovePeer(ctx context.Context, ref, peer string) (*config.Peer, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	var removed *config.Peer
+	_, err := e.mutate(func(d *config.Data) error {
+		in, err := findInstance(d, ref)
+		if err != nil {
+			return err
+		}
+		if in.Server == nil {
+			return usage(T("%q is not a server instance", "「%s」不是服务端实例"), in.Name)
+		}
+		var hits []int
+		for i, p := range in.Server.Peers {
+			if matchPeer(p, peer) {
+				hits = append(hits, i)
+			}
+		}
+		switch len(hits) {
+		case 0:
+			return notFound(T("client", "客户端"), peer)
+		case 1:
+		default:
+			return usage(T("%q matches %d clients; use the VPN IP or public key", "「%s」匹配到 %d 个客户端，请改用 VPN IP 或公钥"), peer, len(hits))
+		}
+		p := in.Server.Peers[hits[0]]
+		removed = &p
+		in.Server.Peers = append(in.Server.Peers[:hits[0]], in.Server.Peers[hits[0]+1:]...)
+		return nil
+	})
+	return removed, err
+}
+
+// RegenerateToken implements ctl.Controller (registered clients are unaffected).
+func (e *Engine) RegenerateToken(ctx context.Context, ref string) (string, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	tok := NewToken()
+	_, err := e.mutate(func(d *config.Data) error {
+		in, err := findInstance(d, ref)
+		if err != nil {
+			return err
+		}
+		if in.Server == nil {
+			return usage(T("%q is not a server instance", "「%s」不是服务端实例"), in.Name)
+		}
+		in.Server.Token = tok
+		return nil
+	})
+	return tok, err
+}
+
+// ---------------------------------------------------------------- client ops
+
+func classifyFetch(err error) error {
+	switch {
+	case errors.Is(err, api.ErrAuthFailed), errors.Is(err, api.ErrFingerprint):
+		return ctl.Wrap(ctl.CodeAuth, err)
+	case errors.Is(err, api.ErrNetwork):
+		return ctl.Wrap(ctl.CodeNetwork, err)
+	}
+	return err
+}
+
+// FetchClientConfig implements ctl.Controller. It authenticates with the
+// server and stores the config; a running instance applies it automatically.
+func (e *Engine) FetchClientConfig(ctx context.Context, ref string) (*ctl.FetchResult, error) {
+	d := e.Store.Snapshot()
+	inst, err := findInstance(d, ref)
+	if err != nil {
+		return nil, err
+	}
+	if inst.Client == nil {
+		return nil, usage(T("%q is not a client instance", "「%s」不是客户端实例"), inst.Name)
+	}
+	id := inst.ID
+	cc := inst.Client
+	log := e.logBuf(id)
+	if cc.ServerHost == "" || cc.Token == "" {
+		return nil, usageMsg(T("fill in the server address and access token first", "请先填写服务器地址和接入令牌"))
+	}
+	var dial api.DialFunc
+	if cc.Mode == config.ModeXray && len(cc.Chain) > 0 {
+		var nodes []*config.Node
+		for _, nid := range cc.Chain {
+			n := d.Node(nid)
+			if n == nil {
+				return nil, fmt.Errorf(T("relay node %s no longer exists", "代理链中的节点 %s 已不存在"), nid)
+			}
+			nodes = append(nodes, n)
+		}
+		dd, cleanup, err := e.chainDialer(id, nodes, log)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		dial = dd
+		log.Add(T("connecting to the server through the relay chain ...", "经由代理链连接服务端 ..."))
+	}
+	host, _ := os.Hostname()
+	req := api.RegisterRequest{Token: cc.Token, Name: inst.Name + "@" + host, PublicKey: cc.PublicKey, Version: Version}
+	cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	log.Addf(T("fetching config from %s ...", "连接 %s 获取配置 ..."), net.JoinHostPort(cc.ServerHost, strconv.Itoa(cc.APIPort)))
+	rc, fp, err := api.Register(cctx, cc.ServerHost, cc.APIPort, cc.Fingerprint, req, dial)
+	if err != nil {
+		log.Addf(T("fetching config failed: %v", "获取配置失败: %v"), err)
+		return nil, classifyFetch(err)
+	}
+	if cc.Mode == config.ModeXray && rc.Xray != nil {
+		if err := CheckPlainVLESS(rc.Xray.Security, cc.ServerHost); err != nil {
+			log.Add(err.Error())
+		}
+	}
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	res := &ctl.FetchResult{Address: rc.Address}
+	_, err = e.mutate(func(d *config.Data) error {
+		in := d.Instance(id)
+		if in == nil || in.Client == nil {
+			return notFound(T("instance", "实例"), ref)
+		}
+		in.Client.Received = rc
+		if in.Client.Fingerprint == "" {
+			in.Client.Fingerprint = fp
+			res.Pinned = true
+		}
+		res.Fingerprint = in.Client.Fingerprint
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	msg := T("config received, assigned address ", "已获取配置，分配地址 ") + rc.Address
+	if rc.Xray == nil {
+		msg += T(" (server has Xray disabled)", "（服务端未启用 Xray）")
+	}
+	if res.Pinned {
+		msg += T("; server certificate fingerprint trusted and pinned: ", "；已信任并固定服务端证书指纹 ") + api.ShortFingerprint(fp)
+	}
+	if e.IsRunning(id) {
+		msg += T("; the running connection applies it automatically", "；运行中的连接会自动应用")
+	}
+	log.Add(msg)
+	res.Message = msg
+	return res, nil
+}
+
+// chainDialer starts a temporary xray (local SOCKS5 -> relay chain) and returns
+// a dial function that goes through it.
+func (e *Engine) chainDialer(id string, nodes []*config.Node, log *logbuf.Buffer) (api.DialFunc, func(), error) {
+	bin, err := e.XrayPath()
+	if err != nil {
+		return nil, nil, err
+	}
+	port, err := freePort()
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := xray.BuildProxyConfig(port, nodes, e.Store.Settings().XrayLogLevel)
+	if err != nil {
+		return nil, nil, err
+	}
+	path := e.xrayConfPath(id, ".fetch")
+	if err := writeFile(path, cfg); err != nil {
+		return nil, nil, err
+	}
+	if err := xray.Test(bin, path); err != nil {
+		os.Remove(path)
+		return nil, nil, err
+	}
+	p, err := xray.Start(bin, path, log)
+	if err != nil {
+		os.Remove(path)
+		return nil, nil, err
+	}
+	cleanup := func() { p.Stop(); os.Remove(path) }
+	d, err := proxy.SOCKS5("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil, proxy.Direct)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	cd, ok := d.(proxy.ContextDialer)
+	if !ok {
+		cleanup()
+		return nil, nil, errors.New("SOCKS5 dialer does not support context")
+	}
+	return cd.DialContext, cleanup, nil
+}
+
+// ---------------------------------------------------------------- nodes
+
+// Nodes implements ctl.Controller.
+func (e *Engine) Nodes(ctx context.Context) ([]*config.Node, error) { return e.Store.Nodes(), nil }
+
+// Node implements ctl.Controller.
+func (e *Engine) Node(ctx context.Context, ref string) (*config.Node, error) {
+	return findNode(e.Store.Snapshot(), ref)
+}
+
+// ValidateNode checks that a node converts into a valid xray outbound.
+func ValidateNode(n *config.Node) error {
+	if _, err := xray.NodeOutbound(n, "check"); err != nil {
+		return ctl.Wrap(ctl.CodeUsage, err)
+	}
+	return nil
+}
+
+// SaveNode implements ctl.Controller.
+func (e *Engine) SaveNode(ctx context.Context, n *config.Node) (*config.Node, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	out := config.Clone(n)
+	out.Name = strings.TrimSpace(out.Name)
+	if out.Name == "" {
+		out.Name = out.Address
+	}
+	if err := ValidateNode(out); err != nil {
+		return nil, err
+	}
+	if out.ID == "" {
+		out.ID = config.NewID()
+	}
+	if _, err := e.mutate(func(d *config.Data) error {
+		if cur := d.Node(out.ID); cur != nil {
+			*cur = *out
+		} else {
+			d.Nodes = append(d.Nodes, out)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ImportNodes implements ctl.Controller.
+func (e *Engine) ImportNodes(ctx context.Context, text string) (*ctl.ImportResult, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	nodes, errs := xray.ParseLinks(text)
+	res := &ctl.ImportResult{Added: []*config.Node{}}
+	for _, err := range errs {
+		res.Errors = append(res.Errors, err.Error())
+	}
+	if len(nodes) == 0 {
+		if len(errs) == 0 {
+			return nil, usageMsg(T("nothing to import", "没有可导入的内容"))
+		}
+		return res, ctl.Errorf(ctl.CodeUsage, T("no recognizable share links: %v", "没有可识别的分享链接：%v"), errs[0])
+	}
+	if _, err := e.mutate(func(d *config.Data) error {
+		d.Nodes = append(d.Nodes, nodes...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	res.Added = nodes
+	return res, nil
+}
+
+// DeleteNode implements ctl.Controller; the node is also removed from every
+// client's relay chain.
+func (e *Engine) DeleteNode(ctx context.Context, ref string) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	_, err := e.mutate(func(d *config.Data) error {
+		n, err := findNode(d, ref)
+		if err != nil {
+			return err
+		}
+		d.RemoveNode(n.ID)
+		return nil
+	})
+	return err
+}
+
+// ---------------------------------------------------------------- settings
+
+// Settings implements ctl.Controller.
+func (e *Engine) Settings(ctx context.Context) (*config.Settings, error) {
+	s := e.Store.Settings()
+	return &s, nil
+}
+
+// LogLevels are the accepted xray log levels.
+var LogLevels = []string{"warning", "info", "debug", "error", "none"}
+
+// UpdateSettings implements ctl.Controller.
+func (e *Engine) UpdateSettings(ctx context.Context, o ctl.SettingsOptions) (*config.Settings, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	check := func(p *string, label string) (string, error) {
+		v := strings.TrimSpace(*p)
+		if v == "" {
+			return "", nil
+		}
+		if _, err := os.Stat(v); err != nil {
+			return "", ctl.Errorf(ctl.CodeNotFound, T("%s: file does not exist: %s", "%s：文件不存在: %s"), label, v)
+		}
+		return cleanPath(v), nil
+	}
+	var s config.Settings
+	_, err := e.mutate(func(d *config.Data) error {
+		var err error
+		if o.XrayPath != nil {
+			if d.Settings.XrayPath, err = check(o.XrayPath, T("xray path", "xray 路径")); err != nil {
+				return err
+			}
+		}
+		if o.WGQuickPath != nil {
+			if d.Settings.WGQuickPath, err = check(o.WGQuickPath, T("wg-quick path", "wg-quick 路径")); err != nil {
+				return err
+			}
+		}
+		if o.WGPath != nil {
+			if d.Settings.WGPath, err = check(o.WGPath, T("wg path", "wg 路径")); err != nil {
+				return err
+			}
+		}
+		if o.XrayLogLevel != nil {
+			lv := strings.ToLower(strings.TrimSpace(*o.XrayLogLevel))
+			ok := false
+			for _, l := range LogLevels {
+				ok = ok || l == lv
+			}
+			if !ok {
+				return usage(T("log level must be one of: %s", "日志级别只能是：%s"), strings.Join(LogLevels, ", "))
+			}
+			d.Settings.XrayLogLevel = lv
+		}
+		if o.Language != nil {
+			l := strings.ToLower(strings.TrimSpace(*o.Language))
+			if l != i18n.EN && l != i18n.ZH {
+				return usageMsg(T("language must be en or zh", "语言只能是 en 或 zh"))
+			}
+			d.Settings.Language = l
+		}
+		s = d.Settings
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if o.Language != nil && e.opts.Mode != ctl.ModeOffline {
+		i18n.SetLang(s.Language)
+	}
+	return &s, nil
+}
+
+func cleanPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	return filepath.Clean(p)
+}

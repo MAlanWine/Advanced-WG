@@ -1,0 +1,410 @@
+package cli
+
+import (
+	"strings"
+
+	"advancedwg/internal/core"
+	"advancedwg/internal/i18n"
+)
+
+func exitCodesHelp() string {
+	return i18n.T(`Exit codes:
+  0  success                 5  network unreachable
+  1  general error           6  service not running
+  2  usage error             7  permission denied
+  3  not found               8  conflict (duplicate name, port or interface)
+  4  authentication failed
+`, `退出码:
+  0  成功                    5  网络不通
+  1  一般错误                6  服务未运行
+  2  用法错误                7  权限不足
+  3  未找到                  8  冲突（名称、端口或接口重复）
+  4  鉴权失败
+`)
+}
+
+// helpText returns the help of a command ("" = overview); "" if unknown.
+func helpText(topic string) string {
+	topic = strings.TrimSpace(topic)
+	if i := strings.IndexByte(topic, ' '); i > 0 {
+		topic = topic[:i]
+	}
+	var body string
+	switch topic {
+	case "", "version", "info", "tui", "help":
+		body = overviewHelp()
+	case "server":
+		body = serverHelp()
+	case "client":
+		body = clientHelp()
+	case "node", "nodes":
+		body = nodeHelp()
+	case "instance", "instances":
+		body = instanceHelp()
+	case "logs", "log":
+		body = logsHelp()
+	case "settings":
+		body = settingsHelp()
+	case "apply", "export":
+		body = applyHelp()
+	case "service", "daemon", "install", "uninstall":
+		body = serviceHelp()
+	default:
+		return ""
+	}
+	return body + "\n" + exitCodesHelp()
+}
+
+func overviewHelp() string {
+	return strings.ReplaceAll(i18n.T(`Advanced-WG VERSION - WireGuard site-to-site networking with an optional Xray transport
+
+Usage:
+  advanced-wg [global flags]                      open the TUI
+  advanced-wg [global flags] <command> [args]     run a command (never prompts)
+
+Commands:
+  server     create, change and inspect server instances; join URLs, tokens, clients
+  client     create, change and inspect client instances; fetch the config
+  node       Xray relay node library: import, add, set, list, show, link, test, delete
+  instance   list, status, start, stop, restart, enable, disable, delete
+  logs       show or follow (-f) the log of an instance
+  settings   show or change global settings
+  apply      apply a declarative network.yaml (idempotent)
+  export     export the configuration as network.yaml
+  service    run the background service, or: service status|start|stop|restart
+  install    install the system service (Administrator/root)
+  uninstall  remove the system service (Administrator/root)
+  info       show what the service (or this machine) detects: xray, WireGuard tools, mode
+  version    print the version
+  help       help [command]
+
+Global flags (before the command; --data and --socket are also accepted after it):
+  --data DIR         data directory used when the service is not running
+                     (default: ADVANCED_WG_HOME, else the system data directory)
+  --lang en|zh       language (default: ADVANCED_WG_LANG, else the saved setting, else English)
+  --socket ENDPOINT  control endpoint of the service (default: ADVANCED_WG_SOCKET, else
+                     /run/advanced-wg/control.sock, /var/run/advanced-wg/control.sock on
+                     macOS, \\.\pipe\advanced-wg on Windows)
+
+Every command talks to the background service. When the service is not running,
+configuration commands (create, set, show, list, delete, import, apply, export, ...)
+edit state.json directly under its file lock, and runtime commands (instance
+start/stop/restart/status, logs, server peers) fail with exit code 6.
+Query commands accept --json (stable output, documented in docs/USAGE.md).
+Destructive commands require --yes. Instances and nodes can be given by name or ID.
+
+Environment:
+  ADVANCED_WG_HOME, ADVANCED_WG_LANG, ADVANCED_WG_SOCKET
+  ADVANCED_WG_TOKEN   access token for 'client create' (instead of --token-file)
+
+Run 'advanced-wg <command> --help' for the flags of a command.
+`, `Advanced-WG VERSION - WireGuard 异地组网管理程序（支持 Xray 传输）
+
+用法:
+  advanced-wg [全局参数]                          打开 TUI
+  advanced-wg [全局参数] <命令> [参数]            执行命令（绝不弹出交互提示）
+
+命令:
+  server     创建、修改、查看服务端实例；接入串、令牌、客户端管理
+  client     创建、修改、查看客户端实例；获取配置
+  node       Xray 中转节点库：import、add、set、list、show、link、test、delete
+  instance   list、status、start、stop、restart、enable、disable、delete
+  logs       查看或持续跟踪 (-f) 实例日志
+  settings   查看或修改全局设置
+  apply      应用声明式 network.yaml（重复执行结果不变）
+  export     把配置导出为 network.yaml
+  service    运行后台服务，或：service status|start|stop|restart
+  install    安装系统服务（需要管理员/root）
+  uninstall  卸载系统服务（需要管理员/root）
+  info       显示服务（或本机）检测到的 xray、WireGuard 工具与运行模式
+  version    显示版本
+  help       help [命令]
+
+全局参数（放在命令之前；--data 和 --socket 也可放在命令之后）:
+  --data 目录        服务未运行时使用的数据目录
+                     （默认：ADVANCED_WG_HOME，否则为系统数据目录）
+  --lang en|zh       语言（默认：ADVANCED_WG_LANG，否则为已保存的设置，否则英文）
+  --socket 端点      服务的控制端点（默认：ADVANCED_WG_SOCKET，否则为
+                     /run/advanced-wg/control.sock，macOS 为 /var/run/advanced-wg/control.sock，
+                     Windows 为 \\.\pipe\advanced-wg）
+
+所有命令都通过后台服务执行。服务未运行时，配置类命令（create、set、show、list、
+delete、import、apply、export 等）在文件锁保护下直接修改 state.json；运行类命令
+（instance start/stop/restart/status、logs、server peers）以退出码 6 报错。
+查询命令支持 --json（输出格式稳定，见 docs/USAGE.zh-CN.md）。破坏性操作必须加 --yes。
+实例和节点可以用名称或 ID 指定。
+
+环境变量:
+  ADVANCED_WG_HOME、ADVANCED_WG_LANG、ADVANCED_WG_SOCKET
+  ADVANCED_WG_TOKEN   供 'client create' 使用的接入令牌（代替 --token-file）
+
+运行 'advanced-wg <命令> --help' 查看命令参数。
+`), "VERSION", core.Version)
+}
+
+func serverHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg server create --name NAME [options] [--if-not-exists] [--json]
+  advanced-wg server set NAME [options] [--no-wait] [--json]
+  advanced-wg server show NAME [--json]          token, fingerprint, ports, firewall ports, join URL template
+  advanced-wg server join-url NAME --host ADDRESS [--port P] [--json]
+  advanced-wg server token NAME [--regenerate --yes] [--json]
+  advanced-wg server peers NAME [--json]         registered clients with live statistics (needs the service)
+  advanced-wg server remove-peer NAME CLIENT --yes [--no-wait] [--json]
+                                                 CLIENT = client name, VPN IP or public key
+
+Options of create / set:
+  --name NAME              instance name (set: rename)
+  --iface NAME             WireGuard interface (default: first free awgN)
+  --api-port P             TCP port of the config service (default 7600)
+  --wg-port P              WireGuard UDP port (default 51820)
+  --subnet CIDR            VPN subnet (default 10.66.0.0/24)
+  --mtu N                  MTU (default 1420)
+  --xray | --no-xray       enable or disable the Xray (VLESS over TCP) inbound
+  --xray-port P            Xray TCP port (default 8443)
+  --xray-security S        reality | none ("none" is only for a LAN or testing)
+  --reality-dest HOST:PORT REALITY target, e.g. www.microsoft.com:443
+  --reality-sni NAME       REALITY server name
+  --autostart[=false]      start with the service
+  --if-not-exists          (create) if the server exists, print it and exit 0
+
+Changes to a running instance are applied right away; the command waits until
+they are applied (up to 60s) and prints the method (hot update or restart).
+--no-wait returns immediately. Exit code 1 if applying failed.
+`, `用法:
+  advanced-wg server create --name 名称 [选项] [--if-not-exists] [--json]
+  advanced-wg server set 名称 [选项] [--no-wait] [--json]
+  advanced-wg server show 名称 [--json]          令牌、指纹、端口、需放行的端口、接入串模板
+  advanced-wg server join-url 名称 --host 地址 [--port 端口] [--json]
+  advanced-wg server token 名称 [--regenerate --yes] [--json]
+  advanced-wg server peers 名称 [--json]         已注册客户端及实时统计（需要服务）
+  advanced-wg server remove-peer 名称 客户端 --yes [--no-wait] [--json]
+                                                 客户端 = 客户端名称、VPN IP 或公钥
+
+create / set 的选项:
+  --name 名称              实例名称（set 时为改名）
+  --iface 名称             WireGuard 接口（默认：第一个空闲的 awgN）
+  --api-port 端口          配置下发服务的 TCP 端口（默认 7600）
+  --wg-port 端口           WireGuard UDP 端口（默认 51820）
+  --subnet CIDR            VPN 网段（默认 10.66.0.0/24）
+  --mtu N                  MTU（默认 1420）
+  --xray | --no-xray       启用或停用 Xray（VLESS over TCP）入站
+  --xray-port 端口         Xray TCP 端口（默认 8443）
+  --xray-security S        reality | none（none 仅适用于内网或测试）
+  --reality-dest 主机:端口 REALITY 目标，如 www.microsoft.com:443
+  --reality-sni 名称       REALITY 服务器名
+  --autostart[=false]      随服务启动
+  --if-not-exists          （create）服务端已存在时输出它并以 0 退出
+
+对运行中实例的修改会立即应用；命令会等待应用完成（最多 60 秒）并输出应用方式
+（热更新或重启）。--no-wait 立即返回。应用失败时退出码为 1。
+`)
+}
+
+func clientHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg client create --name NAME (--join URL | --server HOST [--api-port P]
+        (--token-file FILE|- | env ADVANCED_WG_TOKEN) [--fingerprint SHA256])
+        [--mode direct|xray] [--local-port P] [--chain n1,n2] [--autostart]
+        [--fetch] [--if-not-exists] [--json]
+  advanced-wg client set NAME [options] [--no-wait] [--json]
+  advanced-wg client fetch NAME [--no-wait] [--json]
+  advanced-wg client show NAME [--json]
+
+Options:
+  --join URL           join URL advwg://<token>@<host>:<port>?fp=<sha256>
+                       (from: advanced-wg server join-url); fills server, port, token, fingerprint
+  --server HOST        server address
+  --api-port P         server config service port (default 7600)
+  --token-file FILE    read the access token from FILE ("-" = standard input)
+  --token TOKEN        access token on the command line (visible to other users of
+                       this machine: prefer --join, --token-file or ADVANCED_WG_TOKEN)
+  --fingerprint FP     pin the server certificate (default: trust on first fetch)
+  --mode direct|xray   WireGuard straight over UDP, or carried over Xray
+  --local-port P       local UDP port of the Xray tunnel (default 51821)
+  --chain n1,n2        relay nodes (names or IDs, first hop first; "" clears)
+  --iface NAME         WireGuard interface
+  --autostart[=false]  start with the service
+  --fetch              (create) fetch the config from the server right away
+  --if-not-exists      (create) if the client exists, print it and exit 0
+`, `用法:
+  advanced-wg client create --name 名称 (--join 接入串 | --server 地址 [--api-port 端口]
+        (--token-file 文件|- | 环境变量 ADVANCED_WG_TOKEN) [--fingerprint SHA256])
+        [--mode direct|xray] [--local-port 端口] [--chain n1,n2] [--autostart]
+        [--fetch] [--if-not-exists] [--json]
+  advanced-wg client set 名称 [选项] [--no-wait] [--json]
+  advanced-wg client fetch 名称 [--no-wait] [--json]
+  advanced-wg client show 名称 [--json]
+
+选项:
+  --join 接入串        advwg://<令牌>@<地址>:<端口>?fp=<sha256>
+                       （由 advanced-wg server join-url 生成）；一次填好地址、端口、令牌和指纹
+  --server 地址        服务器地址
+  --api-port 端口      服务端配置下发端口（默认 7600）
+  --token-file 文件    从文件读取接入令牌（- 表示标准输入）
+  --token 令牌         在命令行中给出令牌（本机其他用户可见：建议使用 --join、
+                       --token-file 或 ADVANCED_WG_TOKEN）
+  --fingerprint 指纹   固定服务端证书指纹（默认：首次获取时信任）
+  --mode direct|xray   WireGuard 直连 UDP，或经 Xray 传输
+  --local-port 端口    Xray 隧道的本地 UDP 端口（默认 51821）
+  --chain n1,n2        中转节点（名称或 ID，第一跳在前；"" 表示清空）
+  --iface 名称         WireGuard 接口
+  --autostart[=false]  随服务启动
+  --fetch              （create）创建后立即从服务端获取配置
+  --if-not-exists      （create）客户端已存在时输出它并以 0 退出
+`)
+}
+
+func nodeHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg node import (--link LINK | --file FILE | --file - | --subscription URL) [--json]
+  advanced-wg node add --name NAME --protocol P --address HOST --port N [fields] [--json]
+  advanced-wg node set NODE [fields] [--no-wait] [--json]
+  advanced-wg node list [--json]
+  advanced-wg node show NODE [--json]       (credentials are not shown)
+  advanced-wg node link NODE [--json]       share link, including credentials
+  advanced-wg node test NODE [--json]       TCP connect latency
+  advanced-wg node delete NODE --yes [--json]
+
+Fields (same as the TUI node form):
+  --name --protocol (vless|vmess|trojan|shadowsocks|socks|http) --address --port
+  --uuid --password --username --method --alter-id --flow
+  --network (tcp|ws|grpc|httpupgrade|xhttp) --security (none|tls|reality)
+  --sni --alpn --fingerprint --public-key --short-id --spider-x --path --host
+  --allow-insecure[=false]
+`, `用法:
+  advanced-wg node import (--link 链接 | --file 文件 | --file - | --subscription URL) [--json]
+  advanced-wg node add --name 名称 --protocol 协议 --address 地址 --port 端口 [字段] [--json]
+  advanced-wg node set 节点 [字段] [--no-wait] [--json]
+  advanced-wg node list [--json]
+  advanced-wg node show 节点 [--json]       （不显示凭据）
+  advanced-wg node link 节点 [--json]       分享链接（含凭据）
+  advanced-wg node test 节点 [--json]       TCP 连接延迟
+  advanced-wg node delete 节点 --yes [--json]
+
+字段（与 TUI 节点表单一一对应）:
+  --name --protocol (vless|vmess|trojan|shadowsocks|socks|http) --address --port
+  --uuid --password --username --method --alter-id --flow
+  --network (tcp|ws|grpc|httpupgrade|xhttp) --security (none|tls|reality)
+  --sni --alpn --fingerprint --public-key --short-id --spider-x --path --host
+  --allow-insecure[=false]
+`)
+}
+
+func instanceHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg instance list [--json]
+  advanced-wg instance status [NAME] [--json]     runtime status, sync state (needs the service)
+  advanced-wg instance start|stop|restart NAME [--json]   (needs the service)
+  advanced-wg instance enable|disable NAME [--json]       start with the service or not
+  advanced-wg instance delete NAME --yes [--json]
+
+The status shows desired_generation, applied_generation, in_sync, apply_method
+and last_error.
+`, `用法:
+  advanced-wg instance list [--json]
+  advanced-wg instance status [名称] [--json]     运行状态、同步状态（需要服务）
+  advanced-wg instance start|stop|restart 名称 [--json]   （需要服务）
+  advanced-wg instance enable|disable 名称 [--json]       是否随服务启动
+  advanced-wg instance delete 名称 --yes [--json]
+
+状态包含 desired_generation、applied_generation、in_sync、apply_method 和 last_error。
+`)
+}
+
+func logsHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg logs NAME [-f] [--lines N]
+
+  -f, --follow   keep printing new lines until Ctrl+C
+  -n, --lines N  number of past lines (default 100)
+
+Needs the service (exit code 6 when it is not running).
+`, `用法:
+  advanced-wg logs 名称 [-f] [--lines N]
+
+  -f, --follow   持续输出新日志，直到 Ctrl+C
+  -n, --lines N  历史行数（默认 100）
+
+需要服务（服务未运行时退出码为 6）。
+`)
+}
+
+func settingsHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg settings show [--json]
+  advanced-wg settings set [--xray-path P] [--wg-quick-path P] [--wg-path P]
+                           [--xray-log-level warning|info|debug|error|none] [--lang en|zh] [--json]
+
+An empty path ("") means auto-detect.
+`, `用法:
+  advanced-wg settings show [--json]
+  advanced-wg settings set [--xray-path 路径] [--wg-quick-path 路径] [--wg-path 路径]
+                           [--xray-log-level warning|info|debug|error|none] [--lang en|zh] [--json]
+
+路径为空（""）表示自动检测。
+`)
+}
+
+func applyHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg apply -f FILE|- [--dry-run] [--prune] [--no-wait] [--json]
+  advanced-wg export [-o FILE] [--include-secrets] [--json]
+
+apply makes the configuration match a network.yaml (settings, servers, clients,
+nodes; matched by name). Applying the same file again changes nothing.
+  --dry-run   only print the planned changes
+  --prune     also delete instances and nodes that are not in the file
+token_file (relative to the YAML file) and token_env are read by this command.
+
+export writes YAML to standard output (or -o FILE). Private keys, tokens and
+node credentials are only included with --include-secrets. See examples/network.yaml.
+`, `用法:
+  advanced-wg apply -f 文件|- [--dry-run] [--prune] [--no-wait] [--json]
+  advanced-wg export [-o 文件] [--include-secrets] [--json]
+
+apply 让配置与 network.yaml 一致（settings、servers、clients、nodes，按名称匹配），
+重复执行结果不变。
+  --dry-run   只输出计划的变更
+  --prune     同时删除文件中没有的实例和节点
+token_file（相对于 YAML 文件）和 token_env 由本命令读取。
+
+export 把 YAML 输出到标准输出（或 -o 文件）。私钥、令牌和节点凭据只有加
+--include-secrets 才会导出。示例见 examples/network.yaml。
+`)
+}
+
+func serviceHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg service [--group NAME]       run the background service (used by systemd,
+                                           launchd and the Windows service manager)
+                     [--sddl SDDL]         Windows: security descriptor of the control pipe
+                                           (default: SYSTEM and Administrators only)
+  advanced-wg service status [--json]
+  advanced-wg service start|stop|restart   (Administrator/root)
+  advanced-wg install [--data DIR] [--lang en|zh] [--group NAME] [--no-start]
+                      [--import-from DIR] [--dry-run [--os linux|darwin|windows]]
+  advanced-wg uninstall [--purge --yes]    the data directory is kept unless --purge
+
+install copies this binary to the standard location, registers the service and
+starts it. --group (Linux/macOS) lets members of that group use the command line
+and the TUI without sudo. --import-from copies state.json from an older per-user
+data directory. --dry-run only prints what would be written.
+'daemon' is a deprecated alias of 'service'.
+`, `用法:
+  advanced-wg service [--group 组名]       运行后台服务（由 systemd、launchd 或
+                                           Windows 服务管理器启动）
+                     [--sddl SDDL]         Windows：控制管道的安全描述符
+                                           （默认仅 SYSTEM 和 Administrators）
+  advanced-wg service status [--json]
+  advanced-wg service start|stop|restart   （需要管理员/root）
+  advanced-wg install [--data 目录] [--lang en|zh] [--group 组名] [--no-start]
+                      [--import-from 目录] [--dry-run [--os linux|darwin|windows]]
+  advanced-wg uninstall [--purge --yes]    默认保留数据目录，--purge 才删除
+
+install 把本程序复制到标准位置、注册服务并启动。--group（Linux/macOS）让该组成员
+无需 sudo 即可使用命令行和 TUI。--import-from 从旧版本的用户数据目录导入 state.json。
+--dry-run 只打印将要写入的内容。
+'daemon' 是 'service' 的已弃用别名。
+`)
+}

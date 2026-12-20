@@ -52,6 +52,7 @@ func Start(bin, conf string, logw io.Writer) (*Process, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf(i18n.T("failed to start xray: %w", "启动 xray 失败: %w"), err)
 	}
+	postStart(cmd)
 	p := &Process{cmd: cmd, done: make(chan struct{})}
 	go func() {
 		err := cmd.Wait()
@@ -66,6 +67,14 @@ func Start(bin, conf string, logw io.Writer) (*Process, error) {
 	case <-time.After(800 * time.Millisecond):
 	}
 	return p, nil
+}
+
+// Pid is the process ID.
+func (p *Process) Pid() int {
+	if p == nil || p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
 }
 
 // Done is closed when the process exits.

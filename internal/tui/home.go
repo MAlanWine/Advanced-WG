@@ -9,11 +9,12 @@ import (
 
 	"advancedwg/internal/config"
 	"advancedwg/internal/core"
+	"advancedwg/internal/ctl"
 	"advancedwg/internal/i18n"
 )
 
 type homeItem struct {
-	kind string // inst | nodes | settings
+	kind string // inst | nodes | service | settings
 	inst *config.Instance
 }
 
@@ -33,11 +34,11 @@ func (s *homeScreen) Help() string {
 
 func (s *homeScreen) refresh(a *App) {
 	s.items = s.items[:0]
-	for _, in := range a.eng.Store.Instances() {
+	for _, in := range a.instances() {
 		s.items = append(s.items, homeItem{kind: "inst", inst: in})
 	}
-	s.items = append(s.items, homeItem{kind: "nodes"}, homeItem{kind: "settings"})
-	s.nodes = len(a.eng.Store.Nodes())
+	s.items = append(s.items, homeItem{kind: "nodes"}, homeItem{kind: "service"}, homeItem{kind: "settings"})
+	s.nodes = len(a.snap.nodes)
 	if s.cursor >= len(s.items) {
 		s.cursor = len(s.items) - 1
 	}
@@ -75,6 +76,8 @@ func (s *homeScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 			return a.Push(instanceScreen(it.inst))
 		case "nodes":
 			return a.Push(&nodesScreen{})
+		case "service":
+			return a.Push(&serviceScreen{})
 		case "settings":
 			return a.Push(settingsForm(a))
 		}
@@ -105,8 +108,11 @@ func (s *homeScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 				return fmt.Sprintf(T("Delete instance %q?\nIt will be stopped first if running, and its generated config files removed.",
 					"删除实例「%s」？\n运行中的实例会先被停止，相关配置文件会被删除。"), in.Name)
 			}, func() tea.Cmd {
-				return a.Run(T("deleting ", "正在删除 ")+in.Name+" ...", func() (string, error) {
-					return T("deleted instance ", "已删除实例 ") + in.Name, a.eng.Delete(in.ID)
+				c := a.ctl
+				return a.Run(T("deleting ", "正在删除 ")+in.Name+" ..", func() (string, error) {
+					ctx, cancel := ctxTimeout(time.Minute)
+					defer cancel()
+					return T("deleted instance ", "已删除实例 ") + in.Name, c.DeleteInstance(ctx, in.ID)
 				})
 			})
 		}
@@ -125,21 +131,66 @@ func instanceScreen(in *config.Instance) screen {
 
 // toggleInstance starts or stops an instance.
 func toggleInstance(a *App, in *config.Instance) tea.Cmd {
-	if a.eng.IsRunning(in.ID) {
-		return a.Run(T("stopping ", "正在停止 ")+in.Name+" ...", func() (string, error) {
-			return T("stopped ", "已停止 ") + in.Name, a.eng.Stop(in.ID)
+	c, id := a.ctl, in.ID
+	if a.running(id) {
+		return a.Run(T("stopping ", "正在停止 ")+in.Name+" ..", func() (string, error) {
+			ctx, cancel := ctxTimeout(time.Minute)
+			defer cancel()
+			return T("stopped ", "已停止 ") + in.Name, c.Stop(ctx, id)
 		})
 	}
-	return a.Run(T("starting ", "正在启动 ")+in.Name+" ...", func() (string, error) {
-		return T("started ", "已启动 ") + in.Name, a.eng.Start(in.ID)
+	return a.Run(T("starting ", "正在启动 ")+in.Name+" ..", func() (string, error) {
+		ctx, cancel := ctxTimeout(time.Minute)
+		defer cancel()
+		return T("started ", "已启动 ") + in.Name, c.Start(ctx, id)
 	})
 }
 
-// statusMark is the one-character status used in lists: * running, - stopped, ~ busy.
+// applyResult waits until a running instance has applied a change and
+// flashes how it was applied (without blocking the UI).
+func applyResult(a *App, id, prefix string) tea.Cmd {
+	if !a.running(id) {
+		return nil
+	}
+	c := a.ctl
+	return a.Background(func() (string, error) {
+		ctx, cancel := ctxTimeout(time.Minute)
+		defer cancel()
+		st, err := c.WaitSynced(ctx, id)
+		if err != nil {
+			return "", fmt.Errorf("%s%w", prefix+T("; applying failed: ", "；应用失败："), err)
+		}
+		if st.LastError != "" {
+			return "", fmt.Errorf("%s%s%s", prefix, T("; applying failed: ", "；应用失败："), st.LastError)
+		}
+		return prefix + T("; applied to the running instance", "；已应用到运行中的实例") + " (" + methodLabel(st.ApplyMethod) + ")", nil
+	})
+}
+
+func methodLabel(m string) string {
+	switch m {
+	case ctl.ApplyHot:
+		return T("hot", "热更新")
+	case ctl.ApplyRestart:
+		return T("restart", "重启")
+	case ctl.ApplyStart:
+		return T("start", "启动")
+	case ctl.ApplyNone:
+		return T("no change", "无变更")
+	}
+	return m
+}
+
+// statusMark is the one-character status used in lists: * running, - stopped,
+// ~ busy or applying, ! last apply failed.
 func statusMark(a *App, id string) string {
-	st := a.eng.Status(id)
+	st := a.status(id)
 	switch {
 	case st.Busy:
+		return sWarn.Render("~")
+	case st.Running && st.LastError != "":
+		return sErr.Render("!")
+	case st.Running && !st.InSync:
 		return sWarn.Render("~")
 	case st.Running:
 		return sOK.Render("*")
@@ -148,13 +199,32 @@ func statusMark(a *App, id string) string {
 	}
 }
 
+// syncText describes whether the running instance has applied its desired state.
+func syncText(st ctl.Status) string {
+	var t string
+	if !st.InSync {
+		t = sWarn.Render(fmt.Sprintf(T("applying g%d -> g%d", "正在应用 g%d -> g%d"), st.AppliedGeneration, st.DesiredGeneration))
+	} else {
+		x := T("in sync", "已同步")
+		if st.ApplyMethod != "" {
+			x += " (" + methodLabel(st.ApplyMethod) + ")"
+		}
+		t = sOK.Render(x)
+	}
+	if st.LastError != "" {
+		t += sErr.Render("  | " + T("last error: ", "最近错误：") + oneLine(st.LastError))
+	}
+	return t
+}
+
 func statusText(a *App, id string) string {
-	st := a.eng.Status(id)
+	st := a.status(id)
 	switch {
 	case st.Busy:
 		return sWarn.Render(T("~ BUSY", "~ 处理中"))
 	case st.Running:
 		t := sOK.Render(T("* RUNNING", "* 运行中")) + sDim.Render(T("  up ", "  已运行 ")+uptime(time.Since(st.Since)))
+		t += sDim.Render("  | ") + syncText(st)
 		if st.HasXray && !st.XrayRunning {
 			t += sErr.Render(T("  | xray exited, restarting", "  | xray 已退出，正在重启"))
 		}
@@ -229,6 +299,15 @@ func (s *homeScreen) View(a *App) string {
 			label = T("Xray Nodes", "Xray 节点库")
 			desc = fmt.Sprintf(T("%d node(s) - relay/upstream nodes for the proxy chain, or saved Xray server profiles",
 				"%d 个节点 - 用于代理链的中转/上游节点，或保存的 Xray 服务器连接信息"), s.nodes)
+		case "service":
+			label = T("Service", "服务")
+			if a.embedded() {
+				desc = T("embedded mode now - install / start the background service so instances keep running after you quit",
+					"当前为嵌入模式 - 安装/启动后台服务，退出后实例可继续运行")
+			} else {
+				desc = T("connected to the background service - status, install / start / stop / restart",
+					"已连接后台服务 - 状态、安装/启动/停止/重启")
+			}
 		case "settings":
 			label = T("Settings", "设置")
 			desc = T("language, xray / WireGuard tool paths, log level", "语言、xray / WireGuard 工具路径、日志级别")
@@ -239,6 +318,13 @@ func (s *homeScreen) View(a *App) string {
 		}
 		b.WriteString(cursor(sel) + "  " + label + "  " + sDim.Render(desc) + "\n")
 	}
-	b.WriteString("\n" + sDim.Render("  "+T("Data dir: ", "数据目录: ")+a.eng.Store.Dir()+sep+"Advanced-WG "+core.Version))
+	foot := "Advanced-WG " + core.Version
+	if a.info != nil {
+		foot = T("Data dir: ", "数据目录: ") + a.info.DataDir + sep + foot
+	}
+	if err := a.snap.err; err != nil {
+		b.WriteString("\n" + sErr.Render("  "+oneLine(err.Error())))
+	}
+	b.WriteString("\n" + sDim.Render("  "+foot))
 	return b.String()
 }

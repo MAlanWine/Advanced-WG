@@ -1,38 +1,43 @@
 package tui
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
+	"context"
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"advancedwg/internal/config"
+	"advancedwg/internal/ctl"
 	"advancedwg/internal/i18n"
-	"advancedwg/internal/xray"
 )
 
 func settingsForm(a *App) *form {
-	s := a.eng.Store.Settings()
-	xp, xerr := a.eng.XrayPath()
-	xdesc := T("not found", "未找到")
-	if xerr == nil {
-		xdesc = xp
-		if v, err := xray.Version(xp); err == nil {
-			xdesc += " (" + v + ")"
+	s := a.snap.settings
+	note := ""
+	if in := a.loadInfo(); in != nil {
+		xdesc := T("not found", "未找到")
+		if in.XrayPath != "" {
+			xdesc = in.XrayPath
+			if in.XrayVersion != "" {
+				xdesc += " (" + in.XrayVersion + ")"
+			}
+		} else if in.XrayError != "" {
+			xdesc = in.XrayError
+		}
+		wgCheck := T("found", "已找到")
+		if in.WGError != "" {
+			wgCheck = in.WGError
+		}
+		dirLabel := T("Data dir: ", "数据目录：")
+		if in.Mode == ctl.ModeService {
+			dirLabel = T("Service data dir: ", "服务数据目录：")
+		}
+		note = dirLabel + in.DataDir + "\n" +
+			"xray: " + xdesc + "\n" +
+			T("WireGuard tools: ", "WireGuard 工具：") + in.WGQuickTool + " / " + in.WGTool + " - " + wgCheck
+		if in.Mode == ctl.ModeService {
+			note += "\n" + T("Paths are checked and used by the service process.", "路径由服务进程检查和使用。")
 		}
 	}
-	m := a.eng.WGManager()
-	wgCheck := T("found", "已找到")
-	if err := m.Check(); err != nil {
-		wgCheck = err.Error()
-	}
-	f := &form{
-		title: T("Settings", "设置"),
-		note: T("Data dir: ", "数据目录：") + a.eng.Store.Dir() + "\n" +
-			"xray: " + xdesc + "\n" +
-			T("WireGuard tools: ", "WireGuard 工具：") + m.QuickTool() + " / " + m.WGTool() + " - " + wgCheck,
-	}
+	f := &form{title: T("Settings", "设置"), note: note}
 	f.fields = []*field{
 		selectF("lang", T("Language", "语言"), []option{{i18n.EN, "English"}, {i18n.ZH, "简体中文"}}, i18n.Lang(),
 			T("UI language (also switchable with L on the main screen)", "界面语言（也可在主界面按 L 切换）")),
@@ -43,39 +48,28 @@ func settingsForm(a *App) *form {
 		textF("wg", T("wg path", "wg 路径"), s.WGPath, T("The wg / wg.exe command line tool. Empty = auto-detect", "wg / wg.exe 命令行工具。留空自动检测")).
 			placeholder(T("auto-detect", "自动检测")),
 		selectF("loglevel", T("Xray log level", "Xray 日志级别"), opts("warning", "info", "debug", "error", "none"), orStr(s.XrayLogLevel, "warning"),
-			T("How much xray writes to instance logs (applies after an instance restart)", "xray 输出到实例日志的详细程度（重启实例后生效）")),
+			T("How much xray writes to instance logs (applied to running instances automatically)", "xray 输出到实例日志的详细程度（自动应用到运行中的实例）")),
 	}
 	f.submit = func(a *App, f *form) (tea.Cmd, error) {
-		for _, k := range []string{"xray", "quick", "wg"} {
-			if p := f.str(k); p != "" {
-				if _, err := os.Stat(p); err != nil {
-					return nil, fmt.Errorf(T("%q: file does not exist: %s", "「%s」文件不存在: %s"), f.get(k).label, p)
-				}
-			}
-		}
 		lang := f.choice("lang")
-		err := a.eng.Store.Update(func(d *config.Data) error {
-			d.Settings.XrayPath = cleanPath(f.str("xray"))
-			d.Settings.WGQuickPath = cleanPath(f.str("quick"))
-			d.Settings.WGPath = cleanPath(f.str("wg"))
-			d.Settings.XrayLogLevel = f.choice("loglevel")
-			d.Settings.Language = lang
-			return nil
-		})
-		if err != nil {
+		o := ctl.SettingsOptions{
+			XrayPath:     ctl.Ptr(f.str("xray")),
+			WGQuickPath:  ctl.Ptr(f.str("quick")),
+			WGPath:       ctl.Ptr(f.str("wg")),
+			XrayLogLevel: ctl.Ptr(f.choice("loglevel")),
+			Language:     ctl.Ptr(lang),
+		}
+		if err := a.call(func(ctx context.Context, c ctl.Controller) error {
+			_, err := c.UpdateSettings(ctx, o)
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		i18n.SetLang(lang)
+		a.loadInfo()
 		a.Pop()
 		a.Flash(T("settings saved", "设置已保存"))
 		return nil, nil
 	}
 	return f
-}
-
-func cleanPath(p string) string {
-	if p == "" {
-		return ""
-	}
-	return filepath.Clean(p)
 }

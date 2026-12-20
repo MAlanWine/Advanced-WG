@@ -1,0 +1,103 @@
+######## case: default
+== Install plan (darwin) ==
+Binary:                /usr/local/bin/advanced-wg  (copy of this executable)
+Data directory:        /Library/Application Support/advanced-wg  (mode 0700)
+Control endpoint:      /var/run/advanced-wg/control.sock
+Service name:          advanced-wg
+Command line:          /usr/local/bin/advanced-wg --data '/Library/Application Support/advanced-wg' service
+
+-- File: /Library/LaunchDaemons/com.alanwine.advanced-wg.plist (mode 0644) --
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.alanwine.advanced-wg</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/advanced-wg</string>
+		<string>--data</string>
+		<string>/Library/Application Support/advanced-wg</string>
+		<string>service</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/var/log/advanced-wg.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/advanced-wg.log</string>
+</dict>
+</plist>
+-- end of file --
+
+Prepare (errors ignored, removes a previous installation):
+  $ launchctl bootout system/com.alanwine.advanced-wg
+
+Commands:
+  $ launchctl bootstrap system /Library/LaunchDaemons/com.alanwine.advanced-wg.plist
+  $ launchctl kickstart system/com.alanwine.advanced-wg
+
+Notes:
+  - Logs: /var/log/advanced-wg.log
+  - The data directory is created with mode 0700 (owner root).
+  - Only root can use the control socket (reinstall with --group NAME to allow a group).
+
+######## case: group, lang, no start
+== Install plan (darwin) ==
+Binary:                /usr/local/bin/advanced-wg  (copy of this executable)
+Data directory:        /Library/Application Support/advanced-wg  (mode 0700)
+Control endpoint:      /var/run/advanced-wg/control.sock
+Service name:          advanced-wg
+Command line:          /usr/local/bin/advanced-wg --data '/Library/Application Support/advanced-wg' --lang zh service --group admin
+
+-- File: /Library/LaunchDaemons/com.alanwine.advanced-wg.plist (mode 0644) --
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.alanwine.advanced-wg</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/advanced-wg</string>
+		<string>--data</string>
+		<string>/Library/Application Support/advanced-wg</string>
+		<string>--lang</string>
+		<string>zh</string>
+		<string>service</string>
+		<string>--group</string>
+		<string>admin</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/var/log/advanced-wg.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/advanced-wg.log</string>
+</dict>
+</plist>
+-- end of file --
+
+Prepare (errors ignored, removes a previous installation):
+  $ launchctl bootout system/com.alanwine.advanced-wg
+
+Notes:
+  - Logs: /var/log/advanced-wg.log
+  - --no-start: launchd loads the service at the next boot; start it now with: advanced-wg service start
+  - The data directory is created with mode 0700 (owner root).
+  - Members of group "admin" can use the TUI and command line without sudo (control socket mode 0660, root:admin).
+

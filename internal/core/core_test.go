@@ -3,11 +3,8 @@ package core
 import (
 	"context"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"advancedwg/internal/api"
 	"advancedwg/internal/config"
@@ -32,7 +29,7 @@ func TestRegisterFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng := New(st)
+	eng := NewOffline(st)
 	srv, err := NewServerInstance()
 	if err != nil {
 		t.Fatal(err)
@@ -85,16 +82,22 @@ func TestRegisterFlow(t *testing.T) {
 	if err != nil || rc3.Address != "10.66.0.3/24" {
 		t.Fatalf("second client: %+v %v", rc3, err)
 	}
-	// 服务端 WG 配置应包含两个 peer
-	b, err := os.ReadFile(filepath.Join(dir, "wg", "awg0.conf"))
+	// the desired WireGuard config has both peers, and each registration
+	// bumped the generation
+	d := st.Snapshot()
+	nd, err := buildDesired(d, d.Instance(srv.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(b), "[Peer]") != 2 || !strings.Contains(string(b), "AllowedIPs = 10.66.0.3/32") {
+	b := nd.conf.Render(false)
+	if strings.Count(b, "[Peer]") != 2 || !strings.Contains(b, "AllowedIPs = 10.66.0.3/32") {
 		t.Fatalf("server conf:\n%s", b)
 	}
-	// 移除 peer
-	if err := eng.RemovePeer(srv.ID, pub); err != nil {
+	if g := d.Instance(srv.ID).Generation; g != 2 { // two new peers (re-registering changes nothing)
+		t.Fatalf("generation %d, want 2", g)
+	}
+	// remove a peer (by public key)
+	if _, err := eng.RemovePeer(ctx, srv.ID, pub); err != nil {
 		t.Fatal(err)
 	}
 	in, _ := st.Instance(srv.ID)
@@ -102,20 +105,19 @@ func TestRegisterFlow(t *testing.T) {
 		t.Fatalf("peers after remove: %d", len(in.Server.Peers))
 	}
 	// 重置令牌后旧令牌失效
-	if _, err := eng.RegenerateToken(srv.ID); err != nil {
+	if _, err := eng.RegenerateToken(ctx, srv.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := api.Register(ctx, "127.0.0.1", port, fp, req, nil); err == nil {
 		t.Fatal("old token should be rejected")
 	}
-	_ = time.Second
 }
 
 // TestFetchClientConfig 通过引擎的客户端流程获取配置并持久化指纹。
 func TestFetchClientConfig(t *testing.T) {
 	dir := t.TempDir()
 	st, _ := config.Open(dir)
-	eng := New(st)
+	eng := NewOffline(st)
 	srv, _ := NewServerInstance()
 	srv.Name, srv.Interface = "s", "awg0"
 	cli, _ := NewClientInstance()
@@ -128,11 +130,13 @@ func TestFetchClientConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	msg, err := eng.FetchClientConfig(cli.ID)
+	res, err := eng.FetchClientConfig(context.Background(), cli.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Log(msg)
+	if !res.Pinned || res.Address != "10.66.0.2/24" {
+		t.Fatalf("fetch result %+v", res)
+	}
 	in, _ := st.Instance(cli.ID)
 	if in.Client.Received == nil || in.Client.Fingerprint != srv.Server.Fingerprint {
 		t.Fatalf("client not updated: %+v", in.Client)

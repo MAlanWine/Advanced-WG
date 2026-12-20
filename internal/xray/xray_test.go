@@ -108,11 +108,13 @@ func TestClientConfigChain(t *testing.T) {
 	dialer := map[string]string{}
 	for _, o := range cfg.Outbounds {
 		if so, ok := o.StreamSettings["sockopt"].(map[string]any); ok {
-			dialer[o.Tag] = so["dialerProxy"].(string)
+			dialer[Logical(o.Tag)] = Logical(so["dialerProxy"].(string))
 		}
 	}
-	// this host -> first(chain-1) -> second(chain-2) -> server
-	if cfg.Outbounds[0].Tag != "to-server" || dialer["to-server"] != "chain-2" || dialer["chain-2"] != "chain-1" || dialer["chain-1"] != "" {
+	// this host -> first(chain-1) -> second(chain-2) -> server; the default
+	// (first) outbound is the blackhole.
+	if Logical(cfg.Outbounds[0].Tag) != "block" || Logical(cfg.Outbounds[1].Tag) != "to-server" ||
+		dialer["to-server"] != "chain-2" || dialer["chain-2"] != "chain-1" || dialer["chain-1"] != "" {
 		t.Fatalf("unexpected chain wiring: %v\n%s", dialer, b)
 	}
 }

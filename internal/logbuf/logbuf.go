@@ -1,5 +1,5 @@
 // Package logbuf is a thread-safe ring buffer of log lines that can be used
-// directly as an io.Writer for child process output.
+// directly as an io.Writer for child process output, with live subscribers.
 package logbuf
 
 import (
@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Buffer 保存最近 max 行日志。
+// Buffer keeps the most recent max lines.
 type Buffer struct {
 	mu      sync.Mutex
 	lines   []string
@@ -18,17 +18,19 @@ type Buffer struct {
 	partial string
 	mirror  io.Writer
 	prefix  string
+	subs    map[int]chan string
+	nextSub int
 }
 
-// New 创建一个最多保存 max 行的缓冲区。
+// New creates a buffer holding at most max lines.
 func New(max int) *Buffer {
 	if max <= 0 {
 		max = 500
 	}
-	return &Buffer{max: max}
+	return &Buffer{max: max, subs: map[int]chan string{}}
 }
 
-// SetMirror 设置镜像输出（daemon 模式下输出到 stdout）。
+// SetMirror copies every line to w as well (service mode: stdout / log file).
 func (b *Buffer) SetMirror(w io.Writer, prefix string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -36,14 +38,14 @@ func (b *Buffer) SetMirror(w io.Writer, prefix string) {
 	b.prefix = prefix
 }
 
-// Add 追加一行日志。
+// Add appends a line.
 func (b *Buffer) Add(line string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.addLocked(line)
 }
 
-// Addf 以格式化方式追加日志。
+// Addf appends a formatted line.
 func (b *Buffer) Addf(format string, a ...any) {
 	b.Add(fmt.Sprintf(format, a...))
 }
@@ -55,9 +57,16 @@ func (b *Buffer) addLocked(line string) {
 	}
 	line = stripXrayTime(line)
 	now := time.Now()
-	b.lines = append(b.lines, now.Format("15:04:05")+"  "+line)
+	entry := now.Format("15:04:05") + "  " + line
+	b.lines = append(b.lines, entry)
 	if len(b.lines) > b.max {
 		b.lines = append([]string(nil), b.lines[len(b.lines)-b.max:]...)
+	}
+	for _, ch := range b.subs {
+		select {
+		case ch <- entry:
+		default: // slow subscriber: drop rather than block the writer
+		}
 	}
 	if b.mirror != nil {
 		p := ""
@@ -68,7 +77,7 @@ func (b *Buffer) addLocked(line string) {
 	}
 }
 
-// stripXrayTime 去掉 xray 自带的 "2024/01/02 15:04:05.000000 " 时间前缀。
+// stripXrayTime removes xray's own "2024/01/02 15:04:05.000000 " prefix.
 func stripXrayTime(l string) string {
 	if len(l) > 20 && l[4] == '/' && l[7] == '/' && l[10] == ' ' {
 		if i := strings.IndexByte(l[11:], ' '); i >= 0 {
@@ -78,14 +87,44 @@ func stripXrayTime(l string) string {
 	return l
 }
 
-// Lines 返回当前所有日志行的副本。
+// Lines returns a copy of all lines.
 func (b *Buffer) Lines() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.lines...)
 }
 
-// Write 实现 io.Writer，按行拆分写入。
+// Tail returns the last n lines (all lines if n <= 0).
+func (b *Buffer) Tail(n int) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return tail(b.lines, n)
+}
+
+func tail(l []string, n int) []string {
+	if n > 0 && len(l) > n {
+		l = l[len(l)-n:]
+	}
+	return append([]string(nil), l...)
+}
+
+// Subscribe returns the last n lines and a channel receiving every new line.
+// Call cancel to unsubscribe.
+func (b *Buffer) Subscribe(n int) (history []string, ch <-chan string, cancel func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := make(chan string, 256)
+	id := b.nextSub
+	b.nextSub++
+	b.subs[id] = c
+	return tail(b.lines, n), c, func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.subs, id)
+	}
+}
+
+// Write implements io.Writer, splitting the input into lines.
 func (b *Buffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
