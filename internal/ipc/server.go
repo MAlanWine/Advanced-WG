@@ -63,11 +63,23 @@ func decode(r *http.Request, v any) error {
 type Server struct {
 	c   ctl.Controller
 	srv *http.Server
+	// privileged checks callers of routes that run programs as root/SYSTEM
+	// (upgrade); default RequirePrivileged.
+	privileged func(*http.Request) error
+}
+
+// SetPrivilegedCheck replaces the caller check of privileged routes (tests;
+// nil restores the default).
+func (s *Server) SetPrivilegedCheck(fn func(*http.Request) error) {
+	if fn == nil {
+		fn = RequirePrivileged
+	}
+	s.privileged = fn
 }
 
 // NewServer builds the HTTP handler for c.
 func NewServer(c ctl.Controller) *Server {
-	s := &Server{c: c}
+	s := &Server{c: c, privileged: RequirePrivileged}
 	mux := http.NewServeMux()
 	h := func(pattern string, fn func(r *http.Request) (any, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +162,14 @@ func NewServer(c ctl.Controller) *Server {
 		return nil, ctl.Errorf(ctl.CodeNotFound, "unknown action %q", r.PathValue("action"))
 	})
 	h("GET /v1/instances/{ref}/peers", func(r *http.Request) (any, error) { return c.PeerStats(r.Context(), ref(r)) })
+	// forwarding check: JSON null when it does not apply
+	h("GET /v1/instances/{ref}/forwarding", func(r *http.Request) (any, error) {
+		fc, err := c.ForwardCheck(r.Context(), ref(r), r.URL.Query().Get("refresh") == "1")
+		if err != nil || fc == nil {
+			return json.RawMessage("null"), err
+		}
+		return fc, nil
+	})
 	h("DELETE /v1/instances/{ref}/peers", func(r *http.Request) (any, error) {
 		return c.RemovePeer(r.Context(), ref(r), r.URL.Query().Get("peer"))
 	})
@@ -283,10 +303,23 @@ func NewServer(c ctl.Controller) *Server {
 	h("GET /v1/export", func(r *http.Request) (any, error) {
 		return c.Export(r.Context(), r.URL.Query().Get("secrets") == "1")
 	})
+	h("POST /v1/upgrade", func(r *http.Request) (any, error) {
+		// the service runs the new binary as root/SYSTEM: privileged callers
+		// only, whatever the endpoint ACL allows
+		if err := s.privileged(r); err != nil {
+			return nil, err
+		}
+		var req ctl.UpgradeRequest
+		if err := decode(r, &req); err != nil {
+			return nil, err
+		}
+		return c.Upgrade(r.Context(), req)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ctl.Errorf(ctl.CodeNotFound, "no such endpoint: %s %s", r.Method, r.URL.Path))
 	})
-	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0),
+		ConnContext: connContext}
 	return s
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -426,7 +427,9 @@ func applyClientOptions(d *config.Data, in *config.Instance, o ctl.ClientOptions
 			}
 			ids = append(ids, n.ID)
 		}
-		cc.Chain = ids
+		if !slices.Equal(cc.Chain, ids) { // an empty chain stays as it is stored (nil or [])
+			cc.Chain = ids
+		}
 	}
 	if o.AutoStart != nil {
 		in.AutoStart = *o.AutoStart
@@ -952,12 +955,54 @@ func (e *Engine) Node(ctx context.Context, ref string) (*config.Node, error) {
 	return findNode(e.Store.Snapshot(), ref)
 }
 
-// ValidateNode checks that a node converts into a valid xray outbound.
+// ValidateNode checks that a node converts into a valid xray outbound. A node
+// with allowInsecure is refused whatever its security layer: Xray removed it,
+// and no path may store it any more.
 func ValidateNode(n *config.Node) error {
+	if n.AllowInsecure {
+		return ctl.Wrap(ctl.CodeUsage, xray.AllowInsecureError(n))
+	}
 	if _, err := xray.NodeOutbound(n, "check"); err != nil {
 		return ctl.Wrap(ctl.CodeUsage, err)
 	}
 	return nil
+}
+
+// normalizeNode normalizes the fields of a node that is about to be saved.
+func normalizeNode(n *config.Node) error {
+	pin, err := xray.NormalizeCertPin(n.PinCertSHA256)
+	if err != nil {
+		return ctl.Wrap(ctl.CodeUsage, err)
+	}
+	n.PinCertSHA256 = pin
+	return nil
+}
+
+// LegacyInsecureNodes lists the nodes that still carry allowInsecure (saved
+// by an older version). They cannot be used until it is replaced by a pin.
+func LegacyInsecureNodes(d *config.Data) []*config.Node {
+	var out []*config.Node
+	for _, n := range d.Nodes {
+		if n.AllowInsecure {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// LegacyInsecureNotice is the service's startup note about such nodes ("" if none).
+func LegacyInsecureNotice(d *config.Data) string {
+	nodes := LegacyInsecureNodes(d)
+	if len(nodes) == 0 {
+		return ""
+	}
+	names := make([]string, len(nodes))
+	for i, n := range nodes {
+		names[i] = n.Name
+	}
+	return fmt.Sprintf(T("relay nodes with allowInsecure, which Xray removed: %s; clients whose relay chain uses them cannot start until it is replaced by a certificate pin (advanced-wg node set NAME --allow-insecure=false --pin-cert-sha256 SHA256; see advanced-wg node show NAME)",
+		"以下中转节点带有 Xray 已移除的 allowInsecure：%s；代理链使用它们的客户端在改为固定证书之前无法启动（advanced-wg node set 名称 --allow-insecure=false --pin-cert-sha256 SHA256；详见 advanced-wg node show 名称）"),
+		strings.Join(names, ", "))
 }
 
 // SaveNode implements ctl.Controller.
@@ -968,6 +1013,9 @@ func (e *Engine) SaveNode(ctx context.Context, n *config.Node) (*config.Node, er
 	out.Name = strings.TrimSpace(out.Name)
 	if out.Name == "" {
 		out.Name = out.Address
+	}
+	if err := normalizeNode(out); err != nil {
+		return nil, err
 	}
 	if err := ValidateNode(out); err != nil {
 		return nil, err
@@ -996,6 +1044,11 @@ func (e *Engine) ImportNodes(ctx context.Context, text string) (*ctl.ImportResul
 	res := &ctl.ImportResult{Added: []*config.Node{}}
 	for _, err := range errs {
 		res.Errors = append(res.Errors, err.Error())
+	}
+	for _, n := range nodes {
+		if w := xray.DropInsecure(n); w != "" { // imported with verification on, never silently
+			res.Warnings = append(res.Warnings, w)
+		}
 	}
 	if len(nodes) == 0 {
 		if len(errs) == 0 {

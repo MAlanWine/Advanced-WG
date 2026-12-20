@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -294,4 +295,97 @@ func statusPlatform() (*State, error) {
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 	return strings.TrimSpace(s)
+}
+
+var launchdPIDRe = regexp.MustCompile(`(?m)^\s*pid\s*=\s*(\d+)`)
+
+// ManagedPID returns the PID of the installed service's main process as
+// the service manager knows it (0 if it is not running).
+func ManagedPID() (int, error) {
+	switch runtime.GOOS {
+	case "linux":
+		if !hasSystemd() {
+			return 0, ctl.New(ctl.CodeUsage, i18n.T("systemd is not running", "systemd 未运行"))
+		}
+		out, err := runCmd("systemctl", "show", "-p", "MainPID", ServiceName)
+		if err != nil {
+			return 0, err
+		}
+		v, _ := strings.CutPrefix(firstLine(out), "MainPID=")
+		pid, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0, fmt.Errorf("systemctl show MainPID: %q", out)
+		}
+		return pid, nil
+	case "darwin":
+		out, loaded := launchdLoaded()
+		if !loaded {
+			return 0, errNotInstalled()
+		}
+		if m := launchdPIDRe.FindStringSubmatch(out); m != nil {
+			return strconv.Atoi(m[1])
+		}
+		return 0, nil
+	}
+	return 0, usage("the service is not supported on %s", "不支持在 %s 上使用服务", runtime.GOOS)
+}
+
+// InstalledBinary returns the binary the installed service runs
+// (installed false if the service is not installed).
+func InstalledBinary() (path string, installed bool, err error) {
+	var file string
+	var parse func(string) string
+	switch runtime.GOOS {
+	case "linux":
+		file, parse = LinuxUnit, ExecFromUnit
+	case "darwin":
+		file, parse = DarwinPlist, ExecFromPlist
+	default:
+		return "", false, nil
+	}
+	b, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", true, err
+	}
+	if p := parse(string(b)); p != "" {
+		return p, true, nil
+	}
+	return "", true, fmt.Errorf("%s: no program found", file)
+}
+
+// RestartForUpgrade restarts the installed service for `advanced-wg
+// upgrade` (run by the upgrade helper). Linux: systemctl restart (SIGTERM,
+// up to TimeoutStopSec=30 for the upgrade shutdown). macOS: launchctl kill
+// SIGTERM, wait until the process has exited (up to 30s; launchd sends
+// SIGKILL after the job's ExitTimeOut, 20s by default), then kickstart: so
+// the old process always gets the chance to stop for the upgrade, whatever
+// `kickstart -k` would send. (With KeepAlive launchd may already have
+// started the new process; kickstart is then a no-op.)
+func RestartForUpgrade() error {
+	if runtime.GOOS != "darwin" {
+		return Control("restart")
+	}
+	if !exists(DarwinPlist) {
+		return errNotInstalled()
+	}
+	if !isAdmin() {
+		return errNotAdmin(runtime.GOOS)
+	}
+	if old, err := ManagedPID(); err == nil && old > 0 {
+		if _, err := runCmd("launchctl", "kill", "15", "system/"+LaunchdLabel); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			if pid, err := ManagedPID(); err == nil && pid != old {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	_, err := runCmd("launchctl", "kickstart", "system/"+LaunchdLabel)
+	return err
 }

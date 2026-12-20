@@ -36,6 +36,8 @@
 //   - A client's token can also be read from a file (token_file, relative to
 //     the YAML file) or an environment variable (token_env). Parse resolves
 //     both into token, so the network can be sent to the service.
+//   - Relative file paths (settings paths, cert_file / key_file of server
+//     inbounds) are relative to the YAML file too; Parse makes them absolute.
 //
 // Parse rejects unknown fields (with their line number), so typos do not go
 // unnoticed.
@@ -80,7 +82,45 @@ func Parse(b []byte, baseDir string, getenv func(string) string) (*ctl.Network, 
 			return nil, err
 		}
 	}
+	resolvePaths(n, baseDir)
 	return n, nil
+}
+
+// resolvePaths makes the relative file paths of a network (settings paths,
+// certificate and key files of server inbounds) relative to baseDir, like
+// token_file. Left relative, they would be resolved against the working
+// directory of whoever applies the file (for the service: its own).
+func resolvePaths(n *ctl.Network, baseDir string) {
+	abs := func(p *string) {
+		if p == nil {
+			return
+		}
+		v := strings.TrimSpace(*p)
+		// "/x" counts as absolute on Windows too (rooted on the current drive)
+		if v == "" || filepath.IsAbs(v) || strings.HasPrefix(v, "/") || strings.HasPrefix(v, `\`) {
+			return
+		}
+		joined := filepath.Join(baseDir, v)
+		if a, err := filepath.Abs(joined); err == nil {
+			joined = a
+		}
+		*p = joined
+	}
+	if s := n.Settings; s != nil {
+		abs(s.XrayPath)
+		abs(s.WGQuickPath)
+		abs(s.WGPath)
+	}
+	for i := range n.Inbounds {
+		abs(n.Inbounds[i].CertFile)
+		abs(n.Inbounds[i].KeyFile)
+	}
+	for i := range n.Servers {
+		if x := n.Servers[i].Xray; x != nil && x.InboundCopy != nil {
+			abs(x.InboundCopy.CertFile)
+			abs(x.InboundCopy.KeyFile)
+		}
+	}
 }
 
 // yamlMsg flattens a yaml error ("yaml: line 3: ..." or a TypeError listing

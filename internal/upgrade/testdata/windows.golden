@@ -1,0 +1,66 @@
+######## case: service running, two instances
+== Upgrade plan (windows) ==
+Installed binary:    C:\Program Files\Advanced-WG\advanced-wg.exe  (0.4.0)
+New binary:          C:\Users\admin\Downloads\advanced-wg.exe  (0.5.0, windows/amd64)
+Backup:              C:\Program Files\Advanced-WG\advanced-wg.exe.old
+Running instances:   hq (awg0), branch (awg1)
+
+Steps:
+   1. Check the new binary: copy it to C:\Program Files\Advanced-WG\.advanced-wg.upgrade-XXXXXXXXXXXX.exe and run `version --json` (version, windows/amd64, handoff support)
+   2. Rename the running C:\Program Files\Advanced-WG\advanced-wg.exe to C:\Program Files\Advanced-WG\advanced-wg.exe.old (a running .exe cannot be overwritten, but it can be renamed)
+   3. Rename the checked copy to C:\Program Files\Advanced-WG\advanced-wg.exe
+   4. Write the handoff marker C:\ProgramData\advanced-wg\run\upgrade.json (versions, backup, old service boot ID, running instances with their WireGuard config hashes)
+   5. Start the helper detached (no console, new process group, outside the job object of the xray processes): "C:\Program Files\Advanced-WG\advanced-wg.exe" upgrade-helper --data C:\ProgramData\advanced-wg --socket \\.\pipe\advanced-wg
+   6. Helper: stop the service advanced-wg through the service control manager, wait until it stopped, start it
+   7. Old service: stops the control endpoint, the config services and xray; the WireGuard interfaces awg0, awg1 stay up
+   8. New service: takes awg0, awg1 over (unchanged configuration: not rebuilt; changed: rebuilt) and starts xray again right away
+   9. Helper: health check within 30s: the control endpoint answers, version 0.5.0, every instance that was running and in sync is so again (instances already out of sync before only warn)
+  10. On failure: restore C:\Program Files\Advanced-WG\advanced-wg.exe.old, restart once more (never a second rollback); the reason goes to C:\ProgramData\advanced-wg\run\upgrade-result.json and the service log
+  11. On success: remove the marker and delete C:\Program Files\Advanced-WG\advanced-wg.exe.old
+
+Notes:
+  - The WireGuard tunnel services (WireGuardTunnel$<interface>) are left installed and running.
+  - This command returns as soon as the service accepted the upgrade; the rest runs in the service and the helper, so a lost SSH session does not stop it.
+  - Check the result in about 30 seconds: advanced-wg info (or: advanced-wg service status).
+  - If the service is stopped or restarted by someone else before the helper restarts it, the helper does nothing (the new binary runs from the next start, unchecked); stopping it during the health check counts as a failure and is rolled back.
+
+######## case: service running, no instances, forced downgrade, 45s health check
+== Upgrade plan (windows) ==
+Installed binary:    C:\Program Files\Advanced-WG\advanced-wg.exe  (0.4.0)
+New binary:          C:\Users\admin\Downloads\advanced-wg.exe  (0.3.9, windows/amd64)
+Backup:              C:\Program Files\Advanced-WG\advanced-wg.exe.old
+Running instances:   none
+
+Steps:
+   1. Check the new binary: copy it to C:\Program Files\Advanced-WG\.advanced-wg.upgrade-XXXXXXXXXXXX.exe and run `version --json` (version, windows/amd64, handoff support)
+   2. Rename the running C:\Program Files\Advanced-WG\advanced-wg.exe to C:\Program Files\Advanced-WG\advanced-wg.exe.old (a running .exe cannot be overwritten, but it can be renamed)
+   3. Rename the checked copy to C:\Program Files\Advanced-WG\advanced-wg.exe
+   4. Write the handoff marker C:\ProgramData\advanced-wg\run\upgrade.json (versions, backup, old service boot ID, running instances with their WireGuard config hashes)
+   5. Start the helper detached (no console, new process group, outside the job object of the xray processes): "C:\Program Files\Advanced-WG\advanced-wg.exe" upgrade-helper --data C:\ProgramData\advanced-wg --socket \\.\pipe\advanced-wg
+   6. Helper: stop the service advanced-wg through the service control manager, wait until it stopped, start it
+   7. Old service stops; new service starts (no instance is running, nothing to hand over)
+   8. Helper: health check within 45s: the control endpoint answers, version 0.3.9, every instance that was running and in sync is so again (instances already out of sync before only warn)
+   9. On failure: restore C:\Program Files\Advanced-WG\advanced-wg.exe.old, restart once more (never a second rollback); the reason goes to C:\ProgramData\advanced-wg\run\upgrade-result.json and the service log
+  10. On success: remove the marker and delete C:\Program Files\Advanced-WG\advanced-wg.exe.old
+
+Notes:
+  - This command returns as soon as the service accepted the upgrade; the rest runs in the service and the helper, so a lost SSH session does not stop it.
+  - Check the result in about 30 seconds: advanced-wg info (or: advanced-wg service status).
+  - If the service is stopped or restarted by someone else before the helper restarts it, the helper does nothing (the new binary runs from the next start, unchecked); stopping it during the health check counts as a failure and is rolled back.
+  - --force: this is a downgrade.
+
+######## case: service not running (offline replace)
+== Upgrade plan, service not running (windows) ==
+Installed binary:    C:\Program Files\Advanced-WG\advanced-wg.exe  (0.4.0)
+New binary:          C:\Users\admin\Downloads\advanced-wg.exe  (0.5.0, windows/amd64)
+Backup:              C:\Program Files\Advanced-WG\advanced-wg.exe.old
+
+Steps:
+   1. Check the new binary: copy it to C:\Program Files\Advanced-WG\.advanced-wg.upgrade-XXXXXXXXXXXX.exe and run `version --json` (version, windows/amd64, handoff support)
+   2. Rename the running C:\Program Files\Advanced-WG\advanced-wg.exe to C:\Program Files\Advanced-WG\advanced-wg.exe.old (a running .exe cannot be overwritten, but it can be renamed)
+   3. Rename the checked copy to C:\Program Files\Advanced-WG\advanced-wg.exe
+
+Notes:
+  - The service is not running: only the file is replaced. Start the service afterwards (advanced-wg service start).
+  - C:\Program Files\Advanced-WG\advanced-wg.exe.old is deleted at the next start of the service (if it is not in use).
+

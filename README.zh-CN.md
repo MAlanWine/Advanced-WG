@@ -109,6 +109,8 @@ sudo advanced-wg node import --link 'vless://...'      # 可选：中转节点
 sudo advanced-wg client set c1 --chain hop1
 ```
 
+**7. 以后升级：** `sudo advanced-wg upgrade ./advanced-wg-new` 替换程序并重启服务，WireGuard 接口保持运行，即使经隧道的 SSH 会话也不会断开（Linux/macOS：新文件的属主必须是 root）；见[升级](docs/USAGE.zh-CN.md#10-升级)。
+
 Windows 上在已提升权限的终端中执行同样的命令，去掉 `sudo` 即可。**也可以直接运行不带参数的 `advanced-wg`**，在终端界面中交互完成以上所有操作。
 
 ## 文档
@@ -124,11 +126,12 @@ Windows 上在已提升权限的终端中执行同样的命令，去掉 `sudo` �
 7. [教程 E](docs/USAGE.zh-CN.md#7-教程-e---用-apply-和-export-做声明式配置)——用 apply 和 export 做声明式配置
 8. [使用终端界面](docs/USAGE.zh-CN.md#8-使用终端界面)——各界面与快捷键
 9. [日常运维](docs/USAGE.zh-CN.md#9-日常运维)——日志、状态与同步字段、自动启动、重启与崩溃、文件位置
-10. [命令行参考](docs/USAGE.zh-CN.md#10-命令行参考)——全部命令和参数、环境变量、退出码、JSON 输出
-11. [network.yaml 参考](docs/USAGE.zh-CN.md#11-networkyaml-参考)
-12. [内部机制](docs/USAGE.zh-CN.md#12-内部机制)——热更新、进程守护、安全设计
-13. [故障排查](docs/USAGE.zh-CN.md#13-故障排查)
-14. [新安装的验证清单](docs/USAGE.zh-CN.md#14-新安装的验证清单)——供管理员使用
+10. [升级](docs/USAGE.zh-CN.md#10-升级)——`advanced-wg upgrade`：交接原理、各平台行为、健康检查与回滚、经隧道的 SSH 中升级
+11. [命令行参考](docs/USAGE.zh-CN.md#11-命令行参考)——全部命令和参数、环境变量、退出码、JSON 输出
+12. [network.yaml 参考](docs/USAGE.zh-CN.md#12-networkyaml-参考)
+13. [内部机制](docs/USAGE.zh-CN.md#13-内部机制)——热更新、进程守护、安全设计
+14. [故障排查](docs/USAGE.zh-CN.md#14-故障排查)
+15. [新安装的验证清单](docs/USAGE.zh-CN.md#15-新安装的验证清单)——供管理员使用
 
 `advanced-wg help [命令]` 可查看内置帮助。带注释的 `network.yaml` 示例见 [examples/network.yaml](examples/network.yaml)。
 
@@ -156,7 +159,7 @@ Windows 上在已提升权限的终端中执行同样的命令，去掉 `sudo` �
 
 已有自动化测试覆盖：`state.json` 的跨进程文件锁；接入串的解析与生成；退出码；`apply` / `export` 的往返一致性；控制 API 与命令行的端到端测试（使用模拟的 WireGuard 后端），包括权限不足的情况；Linux、macOS、Windows 三个平台的 `install --dry-run` 快照；使用真实 xray 的热更新（有流量时切换中转链、失败后的回退、进程被杀后重启、偏差修复）。
 
-**尚未在真实系统上验证：** 真实的服务安装和真实的 WireGuard 接口（需要管理员权限）；wgctrl 对真实接口的操作；macOS 和 Linux 整体（目前只做过交叉编译）。如何测试新安装，见[验证清单](docs/USAGE.zh-CN.md#14-新安装的验证清单)。
+**尚未在真实系统上验证：** 真实的服务安装和真实的 WireGuard 接口（需要管理员权限）；wgctrl 对真实接口的操作；macOS 和 Linux 整体（目前只做过交叉编译）。如何测试新安装，见[验证清单](docs/USAGE.zh-CN.md#15-新安装的验证清单)。
 
 ## 构建与测试
 

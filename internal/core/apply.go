@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -152,12 +153,16 @@ func applyNetwork(d *config.Data, n *ctl.Network, o ctl.ApplyOptions) (*applyPla
 	if o.Prune {
 		pruneNetwork(d, n)
 	}
+	plan := &applyPlan{}
 	for i := range n.Nodes {
-		if err := applyNetNode(d, &n.Nodes[i]); err != nil {
+		w, err := applyNetNode(d, &n.Nodes[i])
+		if err != nil {
 			return nil, entryErr(kindLabel(kindNode), n.Nodes[i].Name, err)
 		}
+		if w != "" {
+			plan.warnings = append(plan.warnings, w)
+		}
 	}
-	plan := &applyPlan{}
 	for i := range n.Inbounds {
 		p, err := applyNetInbound(d, &n.Inbounds[i])
 		if err != nil {
@@ -387,21 +392,26 @@ func applyNetSettings(d *config.Data, s *ctl.NetSettings) error {
 
 // ---------------------------------------------------------------- nodes
 
-func applyNetNode(d *config.Data, f *ctl.NetNode) error {
+// applyNetNode creates or updates a node; it returns a warning when a share
+// link asked for allowInsecure (dropped: Xray removed it).
+func applyNetNode(d *config.Data, f *ctl.NetNode) (string, error) {
 	cur, err := matchNode(d, f.Name)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var nd *config.Node
+	warning := ""
 	switch {
 	case f.Link != nil:
 		nd, err = xray.ParseLink(strings.TrimSpace(*f.Link))
 		if err != nil {
-			return ctl.Wrap(ctl.CodeUsage, err)
+			return "", ctl.Wrap(ctl.CodeUsage, err)
 		}
 		if cur != nil {
 			nd.ID = cur.ID
 		}
+		nd.Name = strings.TrimSpace(f.Name)
+		warning = xray.DropInsecure(nd) // imported with verification on, never silently
 	case cur != nil:
 		nd = config.Clone(cur)
 	default:
@@ -429,10 +439,13 @@ func applyNetNode(d *config.Data, f *ctl.NetNode) error {
 	}
 	setStr(&nd.Flow, f.Flow)
 	setStr(&nd.Network, f.Network)
+	setStr(&nd.HeaderType, f.HeaderType)
+	nd.HeaderType = strings.ToLower(nd.HeaderType)
 	setStr(&nd.Security, f.Security)
 	setStr(&nd.SNI, f.SNI)
 	setStr(&nd.ALPN, f.ALPN)
 	setStr(&nd.Fingerprint, f.Fingerprint)
+	setStr(&nd.PinCertSHA256, f.PinCertSHA256)
 	setStr(&nd.PublicKey, f.PublicKey)
 	setStr(&nd.ShortID, f.ShortID)
 	setStr(&nd.SpiderX, f.SpiderX)
@@ -442,15 +455,18 @@ func applyNetNode(d *config.Data, f *ctl.NetNode) error {
 		nd.AllowInsecure = *f.AllowInsecure
 	}
 	nd.Name = strings.TrimSpace(f.Name)
+	if err := normalizeNode(nd); err != nil {
+		return "", err
+	}
 	if err := ValidateNode(nd); err != nil {
-		return err
+		return "", err
 	}
 	if cur != nil {
 		*cur = *nd
 	} else {
 		d.Nodes = append(d.Nodes, nd)
 	}
-	return nil
+	return warning, nil
 }
 
 // ---------------------------------------------------------------- server inbounds
@@ -801,6 +817,9 @@ func optInt(v int) *int {
 	return &v
 }
 
+// netSettingsView renders the settings. Empty paths (= auto-detect) are left
+// out on purpose: an export is also used to move a server to another machine,
+// and applying it there must not reset that machine's own custom paths.
 func netSettingsView(s config.Settings) *ctl.NetSettings {
 	return &ctl.NetSettings{
 		XrayPath: optStr(s.XrayPath), WGQuickPath: optStr(s.WGQuickPath), WGPath: optStr(s.WGPath),
@@ -828,26 +847,49 @@ func netServerView(in *config.Instance, secrets bool) ctl.NetServer {
 	}
 	if sc.XrayInbound != nil {
 		v.Xray.InboundCopy = &ctl.NetInboundCopy{From: optStr(sc.XrayInboundFrom), NetInboundSpec: netInboundSpecView(sc.XrayInbound, secrets)}
+		v.Xray.InboundCopy.Port = nil // a copy has no port of its own (that is xray.port)
 	}
 	return v
 }
 
-// netInboundSpecView renders a server inbound spec; the secrets (UUID,
-// password, REALITY private key and short ID) only with secrets.
-func netInboundSpecView(s *config.InboundSpec, secrets bool) ctl.NetInboundSpec {
-	v := ctl.NetInboundSpec{
-		Protocol: optStr(s.Protocol), Port: optInt(s.Port), Method: optStr(s.Method), Network: optStr(s.Network),
-		Path: optStr(s.Path), Host: optStr(s.Host), Security: optStr(s.Security), CertFile: optStr(s.CertFile),
-		KeyFile: optStr(s.KeyFile), ALPN: optStr(s.ALPN), RealityDest: optStr(s.RealityDest),
-		RealityServerNames: optStr(s.RealityServerNames), ConnectAddress: optStr(s.ConnectAddress),
-		ConnectPort: optInt(s.ConnectPort), SNI: optStr(s.SNI), Fingerprint: optStr(s.Fingerprint),
+// optField is the value of a field for export: always written when it
+// applies to the entry's variant (protocol / transport / security layer),
+// also when empty, so that applying an export restores the entry completely;
+// otherwise only when set.
+func optField(v string, applies bool) *string {
+	if applies {
+		return ctl.Ptr(v)
 	}
-	if s.PinCert {
-		v.PinCert = ctl.Ptr(true)
+	return optStr(v)
+}
+
+func oneOf(v string, set ...string) bool { return slices.Contains(set, v) }
+
+// netInboundSpecView renders a server inbound spec; the secrets (UUID,
+// password, REALITY private key and short ID) only with secrets. Every field
+// that applies to its protocol, transport and security layer is written,
+// also when empty or zero (port and connect_port 0 = the server's port,
+// pin_cert false = no pin), so that applying an export restores it instead
+// of leaving a value that was changed since in place. NormalizeInbound
+// clears the fields that do not apply.
+func netInboundSpecView(s *config.InboundSpec, secrets bool) ctl.NetInboundSpec {
+	tls, reality := s.Security == "tls", s.Security == "reality"
+	pathy, hosty := oneOf(s.Network, "ws", "httpupgrade", "xhttp", "grpc"), oneOf(s.Network, "ws", "httpupgrade", "xhttp")
+	v := ctl.NetInboundSpec{
+		Protocol: optField(s.Protocol, true), Port: ctl.Ptr(s.Port), Method: optField(s.Method, s.Protocol == "shadowsocks"),
+		Network: optField(s.Network, true), Path: optField(s.Path, pathy), Host: optField(s.Host, hosty),
+		Security: optField(s.Security, true), CertFile: optField(s.CertFile, tls), KeyFile: optField(s.KeyFile, tls),
+		ALPN: optField(s.ALPN, tls), RealityDest: optField(s.RealityDest, reality),
+		RealityServerNames: optField(s.RealityServerNames, reality), ConnectAddress: optField(s.ConnectAddress, true),
+		ConnectPort: ctl.Ptr(s.ConnectPort), SNI: optField(s.SNI, tls || reality), Fingerprint: optField(s.Fingerprint, tls || reality),
+	}
+	if s.PinCert || tls {
+		v.PinCert = ctl.Ptr(s.PinCert)
 	}
 	if secrets {
-		v.UUID, v.Password = optStr(s.UUID), optStr(s.Password)
-		v.RealityPrivateKey, v.RealityShortID = optStr(s.RealityPrivateKey), optStr(s.RealityShortID)
+		v.UUID = optField(s.UUID, oneOf(s.Protocol, "vless", "vmess"))
+		v.Password = optField(s.Password, oneOf(s.Protocol, "trojan", "shadowsocks"))
+		v.RealityPrivateKey, v.RealityShortID = optField(s.RealityPrivateKey, reality), optField(s.RealityShortID, reality)
 	}
 	return v
 }
@@ -858,6 +900,9 @@ func netInboundView(p *config.InboundProfile, secrets bool) ctl.NetInbound {
 
 // netClientView renders a client. chain maps a node ID to how it is written
 // (its name for export, the ID itself for diffs); ok=false skips the node.
+// An empty fingerprint (= trust and pin on the next fetch) is left out on
+// purpose: writing it would make applying an older export drop the pin the
+// client has made since, i.e. weaken its server authentication.
 func netClientView(in *config.Instance, secrets bool, chain func(id string) (string, bool)) ctl.NetClient {
 	cc := in.Client
 	v := ctl.NetClient{
@@ -865,34 +910,51 @@ func netClientView(in *config.Instance, secrets bool, chain func(id string) (str
 		Fingerprint: optStr(cc.Fingerprint), Mode: optStr(string(cc.Mode)), LocalPort: ctl.Ptr(cc.LocalPort),
 		AutoStart: ctl.Ptr(in.AutoStart),
 	}
-	var names []string
+	// The chain is always written ([] = no relay chain), so that applying an
+	// export also clears a chain that was set since.
+	names := []string{}
 	for _, id := range cc.Chain {
 		if s, ok := chain(id); ok {
 			names = append(names, s)
 		}
 	}
-	if len(names) > 0 {
-		v.Chain = &names
-	}
+	v.Chain = &names
 	if secrets {
 		v.Token, v.PrivateKey = optStr(cc.Token), optStr(cc.PrivateKey)
 	}
 	return v
 }
 
+// netNodeView renders a node. Every field that applies to its protocol,
+// transport and security layer is written, also when empty or zero (an
+// alterId of 0, no SNI ...), so that applying an export restores the node
+// completely; a field that does not apply is written only when set (a share
+// link or network.yaml may have set it, and it is kept). allow_insecure is
+// never written: Xray removed it (see pin_cert_sha256).
 func netNodeView(n *config.Node, secrets bool) ctl.NetNode {
-	v := ctl.NetNode{
-		Name: n.Name, Protocol: optStr(n.Protocol), Address: optStr(n.Address), Port: optInt(n.Port),
-		Username: optStr(n.Username), Method: optStr(n.Method), AlterID: optInt(n.AlterID), Flow: optStr(n.Flow),
-		Network: optStr(n.Network), Security: optStr(n.Security), SNI: optStr(n.SNI), ALPN: optStr(n.ALPN),
-		Fingerprint: optStr(n.Fingerprint), PublicKey: optStr(n.PublicKey), ShortID: optStr(n.ShortID),
-		SpiderX: optStr(n.SpiderX), Path: optStr(n.Path), Host: optStr(n.Host),
+	network, security := n.Network, n.Security
+	if network == "" || network == "raw" {
+		network = "tcp"
 	}
-	if n.AllowInsecure {
-		v.AllowInsecure = ctl.Ptr(true)
+	tls, reality := security == "tls", security == "reality"
+	httpHeader := network == "tcp" && n.HeaderType == "http"
+	v := ctl.NetNode{
+		Name: n.Name, Protocol: optField(n.Protocol, true), Address: optField(n.Address, true), Port: ctl.Ptr(n.Port),
+		Username: optField(n.Username, oneOf(n.Protocol, "socks", "http")), Method: optField(n.Method, oneOf(n.Protocol, "vmess", "shadowsocks")),
+		AlterID: optInt(n.AlterID), Flow: optField(n.Flow, n.Protocol == "vless"),
+		Network: optField(n.Network, true), HeaderType: optField(n.HeaderType, network == "tcp"), Security: optField(n.Security, true),
+		SNI: optField(n.SNI, tls || reality), ALPN: optField(n.ALPN, tls), Fingerprint: optField(n.Fingerprint, tls || reality),
+		PinCertSHA256: optField(n.PinCertSHA256, tls),
+		PublicKey:     optField(n.PublicKey, reality), ShortID: optField(n.ShortID, reality), SpiderX: optField(n.SpiderX, reality),
+		Path: optField(n.Path, oneOf(network, "ws", "httpupgrade", "xhttp", "grpc") || httpHeader),
+		Host: optField(n.Host, oneOf(network, "ws", "httpupgrade", "xhttp") || httpHeader),
+	}
+	if n.Protocol == "vmess" {
+		v.AlterID = ctl.Ptr(n.AlterID)
 	}
 	if secrets {
-		v.UUID, v.Password = optStr(n.UUID), optStr(n.Password)
+		v.UUID = optField(n.UUID, oneOf(n.Protocol, "vless", "vmess"))
+		v.Password = optField(n.Password, oneOf(n.Protocol, "trojan", "shadowsocks", "socks", "http"))
 	}
 	return v
 }
@@ -965,8 +1027,14 @@ func diffData(before, after *config.Data) ([]ctl.Change, error) {
 		old := before.Node(n.ID)
 		if old == nil {
 			changes = append(changes, ctl.Change{Action: actCreate, Kind: kindNode, Name: n.Name})
-		} else if f := diff(netNodeView(old, true), netNodeView(n, true)); len(f) > 0 {
-			changes = append(changes, ctl.Change{Action: actUpdate, Kind: kindNode, Name: n.Name, Fields: f})
+		} else {
+			f := diff(netNodeView(old, true), netNodeView(n, true))
+			if old.AllowInsecure != n.AllowInsecure { // not in the view (never exported)
+				f = append(f, "allow_insecure")
+			}
+			if len(f) > 0 {
+				changes = append(changes, ctl.Change{Action: actUpdate, Kind: kindNode, Name: n.Name, Fields: f})
+			}
 		}
 	}
 	for _, p := range after.Inbounds {

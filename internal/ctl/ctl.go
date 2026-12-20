@@ -71,6 +71,45 @@ type Info struct {
 	WGError     string `json:"wg_error,omitempty"`
 	WGBackend   string `json:"wg_backend,omitempty"` // wgctrl | wg
 	Running     int    `json:"running"`
+	// BootID is a random ID of the service process (service mode only): unlike
+	// the PID it is never reused, so the upgrade can tell processes apart.
+	BootID string `json:"boot_id,omitempty"`
+	// Exe is the binary the service runs from (service mode only).
+	Exe string `json:"exe,omitempty"`
+	// LastUpgrade is the outcome of the last `advanced-wg upgrade` (omitted if none).
+	LastUpgrade *UpgradeResult `json:"last_upgrade,omitempty"`
+	// ForwardChecks are the forwarding checks of the running servers (Linux
+	// only; omitted elsewhere and when no server runs).
+	ForwardChecks []ForwardCheck `json:"forwarding_checks,omitempty"`
+}
+
+// ForwardCheck is the result of the read-only check for problems that block
+// traffic between the clients of a running server on Linux: IP forwarding
+// disabled, or the firewall (ufw, iptables, Docker, nftables) dropping
+// forwarded traffic from the WireGuard interface back to it.
+type ForwardCheck struct {
+	InstanceID string    `json:"instance_id"`
+	Name       string    `json:"name"`
+	Interface  string    `json:"interface"`
+	CheckedAt  time.Time `json:"checked_at"`
+	// Findings lists the problems found; empty means none.
+	Findings []ForwardFinding `json:"findings"`
+	// Checked lists what was inspected, Skipped what could not be (and why).
+	Checked []string `json:"checked,omitempty"`
+	Skipped []string `json:"skipped,omitempty"`
+}
+
+// ForwardFinding is one problem found by a ForwardCheck. The texts are in the
+// language of the process that ran the check.
+type ForwardFinding struct {
+	Kind    string   `json:"kind"`   // forwarding_off | forward_dropped | unknown
+	Family  string   `json:"family"` // ipv4 | ipv6 | ipv4+ipv6
+	Source  string   `json:"source"` // sysctl | ufw | iptables | ip6tables | docker | nftables
+	Message string   `json:"message"`
+	Fix     []string `json:"fix"`
+	Note    string   `json:"note,omitempty"`
+	// Text is Message, Fix and Note as one paragraph.
+	Text string `json:"text"`
 }
 
 // ServerOptions creates or changes a server. nil fields are left unchanged
@@ -134,6 +173,9 @@ type SettingsOptions struct {
 type ImportResult struct {
 	Added  []*config.Node `json:"added"`
 	Errors []string       `json:"errors,omitempty"`
+	// Warnings are per-node notes about imported nodes (e.g. a link asked to
+	// skip the certificate check, which was dropped).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // FetchResult is the outcome of fetching a client's config.
@@ -170,6 +212,12 @@ type Controller interface {
 	PeerStats(ctx context.Context, ref string) (map[string]wg.PeerStatus, error)
 	RemovePeer(ctx context.Context, ref, peer string) (*config.Peer, error)
 	RegenerateToken(ctx context.Context, ref string) (string, error)
+	// ForwardCheck returns the forwarding check of a running server (see
+	// ForwardCheck). The result is cached: it is run when the server starts
+	// and again when the cached result is older than a minute, or at once
+	// with refresh. It returns nil (no error) when the check does not apply:
+	// not Linux, offline, not a server, or not running.
+	ForwardCheck(ctx context.Context, ref string, refresh bool) (*ForwardCheck, error)
 
 	Logs(ctx context.Context, ref string, lines int) ([]string, error)
 	// FollowLogs sends the last `lines` lines and then every new line to fn
@@ -194,6 +242,11 @@ type Controller interface {
 
 	Apply(ctx context.Context, n *Network, o ApplyOptions) (*ApplyResult, error)
 	Export(ctx context.Context, includeSecrets bool) (*Network, error)
+
+	// Upgrade replaces the service binary and restarts the service with a
+	// handoff (WireGuard interfaces stay up). Only the service implements it:
+	// offline it fails with CodeNotRunning, embedded with CodeUsage.
+	Upgrade(ctx context.Context, r UpgradeRequest) (*UpgradePlan, error)
 }
 
 // Ptr returns a pointer to v.

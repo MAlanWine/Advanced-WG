@@ -51,6 +51,8 @@ func helpText(topic string) string {
 		body = applyHelp()
 	case "service", "daemon", "install", "uninstall":
 		body = serviceHelp()
+	case "upgrade":
+		body = upgradeHelp()
 	default:
 		return ""
 	}
@@ -62,7 +64,8 @@ func overviewHelp() string {
 
 Usage:
   advanced-wg [global flags]                      open the TUI
-  advanced-wg [global flags] <command> [args]     run a command (never prompts)
+  advanced-wg [global flags] <command> [args]     run a command (never prompts; except
+                                                  upgrade on a terminal without --yes)
 
 Commands:
   server     create, change and inspect server instances; join URLs, tokens, clients
@@ -77,6 +80,7 @@ Commands:
   service    run the background service, or: service status|start|stop|restart
   install    install the system service (Administrator/root)
   uninstall  remove the system service (Administrator/root)
+  upgrade    replace the binary and restart the service without taking the tunnels down
   info       show what the service (or this machine) detects: xray, WireGuard tools, mode
   version    print the version
   help       help [command]
@@ -106,7 +110,8 @@ Run 'advanced-wg <command> --help' for the flags of a command.
 
 用法:
   advanced-wg [全局参数]                          打开 TUI
-  advanced-wg [全局参数] <命令> [参数]            执行命令（绝不弹出交互提示）
+  advanced-wg [全局参数] <命令> [参数]            执行命令（不弹出交互提示；在终端中
+                                                  执行 upgrade 且未加 --yes 时除外）
 
 命令:
   server     创建、修改、查看服务端实例；接入串、令牌、客户端管理
@@ -121,6 +126,7 @@ Run 'advanced-wg <command> --help' for the flags of a command.
   service    运行后台服务，或：service status|start|stop|restart
   install    安装系统服务（需要管理员/root）
   uninstall  卸载系统服务（需要管理员/root）
+  upgrade    替换程序并重启服务，隧道不中断
   info       显示服务（或本机）检测到的 xray、WireGuard 工具与运行模式
   version    显示版本
   help       help [命令]
@@ -152,6 +158,7 @@ func serverHelp() string {
   advanced-wg server create --name NAME [options] [--if-not-exists] [--json]
   advanced-wg server set NAME [options] [--no-wait] [--json]
   advanced-wg server show NAME [--json]          token, fingerprint, ports, firewall ports, join URL template
+                                                 (running server on Linux: also the forwarding check)
   advanced-wg server join-url NAME --host ADDRESS [--port P] [--json]
   advanced-wg server token NAME [--regenerate --yes] [--json]
   advanced-wg server peers NAME [--json]         registered clients with live statistics (needs the service)
@@ -160,11 +167,11 @@ func serverHelp() string {
 
 Options of create / set:
   --name NAME              instance name (set: rename)
-  --iface NAME             WireGuard interface (default: first free awgN)
+  --iface NAME             WireGuard interface (default, and with "": first free awgN)
   --api-port P             TCP port of the config service (default 7600)
   --wg-port P              WireGuard UDP port (default 51820)
   --subnet CIDR            VPN subnet (default 10.66.0.0/24)
-  --mtu N                  MTU (default 1420)
+  --mtu N                  MTU (default 1420; 0 = 1420)
   --xray | --no-xray       enable or disable the Xray inbound
   --xray-port P            Xray TCP port (default 8443)
   --inbound NAME|auto      copy a server inbound library entry into the server (see
@@ -187,6 +194,7 @@ After renewing a TLS certificate of the inbound run 'advanced-wg instance restar
   advanced-wg server create --name 名称 [选项] [--if-not-exists] [--json]
   advanced-wg server set 名称 [选项] [--no-wait] [--json]
   advanced-wg server show 名称 [--json]          令牌、指纹、端口、需放行的端口、接入串模板
+                                                 （Linux 上运行中的服务端：另含转发检查）
   advanced-wg server join-url 名称 --host 地址 [--port 端口] [--json]
   advanced-wg server token 名称 [--regenerate --yes] [--json]
   advanced-wg server peers 名称 [--json]         已注册客户端及实时统计（需要服务）
@@ -195,11 +203,11 @@ After renewing a TLS certificate of the inbound run 'advanced-wg instance restar
 
 create / set 的选项:
   --name 名称              实例名称（set 时为改名）
-  --iface 名称             WireGuard 接口（默认：第一个空闲的 awgN）
+  --iface 名称             WireGuard 接口（默认及 "" 时：第一个空闲的 awgN）
   --api-port 端口          配置下发服务的 TCP 端口（默认 7600）
   --wg-port 端口           WireGuard UDP 端口（默认 51820）
   --subnet CIDR            VPN 网段（默认 10.66.0.0/24）
-  --mtu N                  MTU（默认 1420）
+  --mtu N                  MTU（默认 1420；0 即 1420）
   --xray | --no-xray       启用或停用 Xray 入站
   --xray-port 端口         Xray TCP 端口（默认 8443）
   --inbound 名称|auto      把服务端入站库中的条目复制到服务端（见
@@ -242,7 +250,7 @@ Options:
   --mode direct|xray   WireGuard straight over UDP, or carried over Xray
   --local-port P       local UDP port of the Xray tunnel (default 51821)
   --chain n1,n2        relay nodes (names or IDs, first hop first; "" clears)
-  --iface NAME         WireGuard interface
+  --iface NAME         WireGuard interface ("": first free awgN)
   --autostart[=false]  start with the service
   --fetch              (create) fetch the config from the server right away
   --if-not-exists      (create) if the client exists, print it and exit 0
@@ -267,7 +275,7 @@ Options:
   --mode direct|xray   WireGuard 直连 UDP，或经 Xray 传输
   --local-port 端口    Xray 隧道的本地 UDP 端口（默认 51821）
   --chain n1,n2        中转节点（名称或 ID，第一跳在前；"" 表示清空）
-  --iface 名称         WireGuard 接口
+  --iface 名称         WireGuard 接口（""：第一个空闲的 awgN）
   --autostart[=false]  随服务启动
   --fetch              （create）创建后立即从服务端获取配置
   --if-not-exists      （create）客户端已存在时输出它并以 0 退出
@@ -290,7 +298,19 @@ Fields (same as the TUI node form):
   --uuid --password --username --method --alter-id --flow
   --network (tcp|ws|grpc|httpupgrade|xhttp) --security (none|tls|reality)
   --sni --alpn --fingerprint --public-key --short-id --spider-x --path --host
-  --allow-insecure[=false]
+  --header-type (none|http)    tcp only: HTTP header obfuscation; the requests
+                               carry --host and --path (comma-separated lists)
+  --pin-cert-sha256 HEX        tls: pin the server certificate (SHA-256, colons
+                               allowed), e.g. for a self-signed certificate. Get it with:
+                               openssl s_client -connect HOST:PORT </dev/null 2>/dev/null |
+                                 openssl x509 -noout -fingerprint -sha256
+  --allow-insecure=false       only clears the flag on a node saved by an older version:
+                               Xray removed allowInsecure, so --allow-insecure is refused
+  --name ""                    (set) the name becomes the address
+
+'node link' refuses a node whose settings its link format cannot carry (e.g. TLS
+on a SOCKS node); use 'advanced-wg export' for such nodes. Share links that ask to
+skip the certificate check are imported with verification on, with a warning.
 
 Nodes are relay/upstream hops of a client's chain only. Server inbounds are a
 separate library ('advanced-wg inbound'); the two cannot be converted.
@@ -309,7 +329,18 @@ separate library ('advanced-wg inbound'); the two cannot be converted.
   --uuid --password --username --method --alter-id --flow
   --network (tcp|ws|grpc|httpupgrade|xhttp) --security (none|tls|reality)
   --sni --alpn --fingerprint --public-key --short-id --spider-x --path --host
-  --allow-insecure[=false]
+  --header-type (none|http)    仅 tcp：HTTP 头伪装；请求使用 --host 和 --path
+                               （均可用逗号分隔多个值）
+  --pin-cert-sha256 十六进制   tls：固定服务器证书（SHA-256，可带冒号），例如自签名证书。
+                               获取方法：openssl s_client -connect 主机:端口 </dev/null 2>/dev/null |
+                                 openssl x509 -noout -fingerprint -sha256
+  --allow-insecure=false       仅用于清除旧版本保存在节点上的该选项：Xray 已移除
+                               allowInsecure，因此拒绝 --allow-insecure
+  --name ""                    （set）名称改为地址
+
+若节点的设置无法用其分享链接格式表示（例如 SOCKS 节点使用 TLS），'node link' 会拒绝；
+此类节点请用 'advanced-wg export' 导出。要求跳过证书验证的分享链接按开启证书验证导入，
+并给出警告。
 
 节点只用作客户端代理链中的中转/上游节点。服务端入站是独立的库（'advanced-wg inbound'），
 两者不能相互转换。
@@ -348,12 +379,12 @@ Fields:
   --protocol P                  vless | vmess | trojan | shadowsocks
   --port P                      Xray TCP port set on a server that copies the entry
                                 (0 or absent: keep the server's --xray-port)
-  --uuid ID                     vless/vmess (generated if absent)
-  --password PW                 trojan password, or Shadowsocks key (base64; generated if absent)
+  --uuid ID                     vless/vmess (generated if absent or empty)
+  --password PW                 trojan password, or Shadowsocks key (base64; generated if absent or empty)
   --method M                    2022-blake3-aes-128-gcm | 2022-blake3-aes-256-gcm |
                                 2022-blake3-chacha20-poly1305
   --network N                   tcp | ws | httpupgrade | xhttp | grpc
-  --path P                      ws/httpupgrade/xhttp path or gRPC service name (generated if absent)
+  --path P                      ws/httpupgrade/xhttp path or gRPC service name (generated if absent or empty)
   --host H                      HTTP Host header (ws/httpupgrade/xhttp)
   --security S                  none | tls | reality
   --cert-file F --key-file F    tls: PEM certificate and key files on the server
@@ -362,8 +393,8 @@ Fields:
                                 clients must fetch again after the certificate changes)
   --reality-dest HOST:PORT      reality target (default www.microsoft.com:443)
   --reality-server-names LIST   reality server names (default: the target host)
-  --reality-private-key K       reality key (generated if absent; the public key is derived)
-  --reality-short-id HEX        reality short ID (generated if absent)
+  --reality-private-key K       reality key (generated if absent or empty; the public key is derived)
+  --reality-short-id HEX        reality short ID (generated if absent or empty)
   --connect-address HOST        address clients dial instead of the server address (CDN domain)
   --connect-port P              port clients dial (default: the server's Xray port)
   --sni NAME                    TLS server name clients send (tls: default Host; reality:
@@ -404,12 +435,12 @@ UDP over TCP（XUDP）方式传输 UDP。
   --protocol 协议               vless | vmess | trojan | shadowsocks
   --port 端口                   复制该条目的服务端所使用的 Xray TCP 端口
                                 （0 或不填：沿用服务端的 --xray-port）
-  --uuid ID                     vless/vmess（不填则自动生成）
-  --password 密码               trojan 密码，或 Shadowsocks 密钥（base64；不填则自动生成）
+  --uuid ID                     vless/vmess（不填或为空则自动生成）
+  --password 密码               trojan 密码，或 Shadowsocks 密钥（base64；不填或为空则自动生成）
   --method 方式                 2022-blake3-aes-128-gcm | 2022-blake3-aes-256-gcm |
                                 2022-blake3-chacha20-poly1305
   --network 传输                tcp | ws | httpupgrade | xhttp | grpc
-  --path 路径                   ws/httpupgrade/xhttp 路径或 gRPC 服务名（不填则自动生成）
+  --path 路径                   ws/httpupgrade/xhttp 路径或 gRPC 服务名（不填或为空则自动生成）
   --host 主机                   HTTP Host 头（ws/httpupgrade/xhttp）
   --security 安全层             none | tls | reality
   --cert-file 文件 --key-file 文件
@@ -419,8 +450,8 @@ UDP over TCP（XUDP）方式传输 UDP。
                                 客户端必须重新获取配置）
   --reality-dest 主机:端口      reality 目标（默认 www.microsoft.com:443）
   --reality-server-names 列表   reality 服务器名（默认：目标主机）
-  --reality-private-key 私钥    reality 私钥（不填则自动生成；公钥自动推导）
-  --reality-short-id 十六进制   reality short ID（不填则自动生成）
+  --reality-private-key 私钥    reality 私钥（不填或为空则自动生成；公钥自动推导）
+  --reality-short-id 十六进制   reality short ID（不填或为空则自动生成）
   --connect-address 主机        客户端代替服务器地址去连接的地址（CDN 域名）
   --connect-port 端口           客户端连接的端口（默认：服务端的 Xray 端口）
   --sni 名称                    客户端发送的 TLS 服务器名（tls：默认为 Host；reality：
@@ -550,5 +581,77 @@ install 把本程序复制到标准位置、注册服务并启动。--group（Li
 无需 sudo 即可使用命令行和 TUI。--import-from 从旧版本的用户数据目录导入 state.json。
 --dry-run 只打印将要写入的内容。
 'daemon' 是 'service' 的已弃用别名。
+`)
+}
+
+func upgradeHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg upgrade NEW_BINARY [--dry-run] [--yes] [--force] [--wait] [--json]
+
+Replaces the installed advanced-wg with NEW_BINARY and restarts the service
+without taking the tunnels down (Administrator/root):
+  1. the service copies NEW_BINARY next to the installed binary and runs
+     '<copy> version --json': the version must parse, the os/arch must match,
+     and it must be newer (same version or downgrade: --force);
+  2. it replaces the binary atomically and keeps the previous one as <exe>.old
+     (Windows: the running .exe is renamed to <exe>.old, deleted after success);
+  3. a helper process, detached from the service, restarts the service through
+     systemd / launchd / the Windows service manager. The old service stops
+     only its control plane: WireGuard interfaces stay up, xray stops. The new
+     service takes the interfaces over (no rebuild if their configuration is
+     unchanged) and restarts xray right away: a tunnel carried by xray pauses
+     for a moment, a direct WireGuard tunnel does not;
+  4. the helper checks the new service within about 30 s (control endpoint,
+     version, every instance that was running and in sync is so again). If that
+     fails it restores <exe>.old and restarts once more (never a second rollback).
+     The result is shown by 'advanced-wg info' and 'service status' and written
+     to the service log.
+
+The command returns as soon as the service accepted the upgrade, so a lost SSH
+session (for example one that goes through the tunnel) does not stop it.
+When the service is not running (stop a service too old for this command first),
+the binary is only replaced, without a restart: the installed service binary (as registered
+with systemd, launchd or the Windows service manager), or this program when the
+service is not installed. NEW_BINARY may be this program itself, e.g.
+  sudo ./advanced-wg-new upgrade ./advanced-wg-new --yes
+
+  --dry-run   check NEW_BINARY and print the plan, change nothing
+  --yes, -y   do not ask (required when stdin is not a terminal, and with --json)
+  --force     allow the same version or a downgrade
+  --wait      wait for the result (reconnecting while the service restarts);
+              exit code 1 if the upgrade failed or was rolled back
+  --json      print the plan as JSON (with --wait: {"plan", "result"})
+On Linux/macOS NEW_BINARY must not be writable by group/others and must be owned by
+root (run without root and without the service: by root or by you); the directory
+of the binary that is replaced must not be writable by group/others either.
+`, `用法:
+  advanced-wg upgrade 新程序 [--dry-run] [--yes] [--force] [--wait] [--json]
+
+用 新程序 替换已安装的 advanced-wg，并在不中断隧道的情况下重启服务（需要管理员/root）：
+  1. 服务把新程序复制到已安装程序所在目录并运行 '<副本> version --json'：版本号必须
+     能解析、os/arch 必须一致，且必须比当前版本新（相同版本或降级需加 --force）；
+  2. 原子替换程序，并把旧程序保留为 <exe>.old（Windows：运行中的 .exe 改名为
+     <exe>.old，成功后删除）；
+  3. 一个脱离服务的辅助进程通过 systemd / launchd / Windows 服务管理器重启服务。
+     旧服务只停止控制面：WireGuard 接口保持运行，xray 停止。新服务接管这些接口
+     （配置未变则不重建）并立即重新启动 xray：经 xray 传输的隧道会短暂停顿，
+     直连的 WireGuard 隧道不受影响；
+  4. 辅助进程在约 30 秒内检查新服务（控制端点、版本、升级前运行且已同步的实例都恢复
+     运行并已同步）。不通过则恢复 <exe>.old 并再重启一次（不会再次回滚）。结果显示在
+     'advanced-wg info' 和 'service status' 中，并写入服务日志。
+
+服务受理升级后命令立即返回，因此 SSH 会话断开（例如经过隧道的会话）不会中断升级。
+服务未运行时（服务版本过旧、不支持本命令时请先停止服务）只替换程序、不重启：替换的是已安装的服务程序
+（即在 systemd、launchd 或 Windows 服务管理器中登记的程序），服务未安装时替换当前程序。
+新程序可以就是当前程序本身，例如：
+  sudo ./advanced-wg-new upgrade ./advanced-wg-new --yes
+
+  --dry-run   检查新程序并打印计划，不做任何修改
+  --yes, -y   不询问（标准输入不是终端时，以及使用 --json 时必须加）
+  --force     允许相同版本或降级
+  --wait      等待结果（服务重启期间自动重连）；升级失败或已回滚时退出码为 1
+  --json      以 JSON 输出计划（加 --wait 时为 {"plan", "result"}）
+Linux/macOS 上新程序不允许组或其他用户写入，且属主必须是 root（不以 root 运行且服务未运行时：
+root 或你自己）；被替换程序所在的目录也不允许组或其他用户写入。
 `)
 }

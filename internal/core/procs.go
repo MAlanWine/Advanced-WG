@@ -51,14 +51,20 @@ func samePath(a, b string) bool {
 type CleanupResult struct {
 	KilledXray []int    `json:"killed_xray,omitempty"`
 	DownedWG   []string `json:"downed_wg,omitempty"`
-	Errors     []string `json:"errors,omitempty"`
+	// KeptWG are interfaces left up for an upgrade handoff (CleanupOrphansKeep).
+	KeptWG []string `json:"kept_wg,omitempty"`
+	Errors []string `json:"errors,omitempty"`
 }
 
 // CleanupOrphans kills xray processes left behind by a previous run of the
 // service and brings down WireGuard interfaces of this program's instances
 // that are up although no instance is running. Call it at service start,
 // before any instance is started.
-func (e *Engine) CleanupOrphans() CleanupResult {
+func (e *Engine) CleanupOrphans() CleanupResult { return e.cleanupOrphans(nil) }
+
+// cleanupOrphans: interfaces of the instances in keep (same interface name)
+// are not brought down but recorded for StartAdopted.
+func (e *Engine) cleanupOrphans(keep map[string]HandoffInstance) CleanupResult {
 	var res CleanupResult
 	files, _ := filepath.Glob(filepath.Join(e.runDir(), "xray-*.pid"))
 	for _, f := range files {
@@ -86,6 +92,21 @@ func (e *Engine) CleanupOrphans() CleanupResult {
 	m := e.wg()
 	if m.Check() == nil {
 		for _, in := range e.Store.Instances() {
+			if h, ok := keep[in.ID]; ok && h.Interface == in.Interface && !e.IsRunning(in.ID) {
+				// upgrade handoff: StartAdopted takes it over (or rebuilds it
+				// if its configuration changed); also when it is not up any
+				// more, so that it is started again in any case
+				e.mu.Lock()
+				if e.adopt == nil {
+					e.adopt = map[string]HandoffInstance{}
+				}
+				e.adopt[in.ID] = h
+				e.mu.Unlock()
+				if h.WGKey != "" && m.IsUp(in.Interface) {
+					res.KeptWG = append(res.KeptWG, in.Interface)
+				}
+				continue
+			}
 			if e.IsRunning(in.ID) || !m.IsUp(in.Interface) {
 				continue
 			}

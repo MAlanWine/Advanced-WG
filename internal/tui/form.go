@@ -43,6 +43,28 @@ type field struct {
 	ocur             int
 	visible          func(f *form) bool
 	warn             func(f *form) string // optional dynamic warning shown instead of help
+
+	// What the field showed when the form opened (see changed): the text of a
+	// text/number field, the value of a select, the picks of a multi-select
+	// (joined), the state of a toggle.
+	init   string
+	initOn bool
+}
+
+// changed reports whether the user changed the field since the form opened.
+// Edit forms keep the stored value of an unchanged field verbatim, so a no-op
+// save never rewrites it through trimming or a substituted default (e.g. an
+// empty VMess security shown as "auto").
+func (fl *field) changed() bool {
+	switch fl.kind {
+	case fSelect:
+		return len(fl.opts) > 0 && fl.opts[fl.sel].Value != fl.init
+	case fToggle:
+		return fl.on != fl.initOn
+	case fMulti:
+		return strings.Join(fl.picked, "\x00") != fl.init
+	}
+	return fl.input.Value() != fl.init
 }
 
 func (fl *field) when(fn func(f *form) bool) *field {
@@ -65,7 +87,7 @@ func textF(key, label, val, help string) *field {
 	ti.Prompt = ""
 	ti.CharLimit = 4096
 	ti.SetValue(val)
-	return &field{key: key, label: label, help: help, kind: fText, input: ti}
+	return &field{key: key, label: label, help: help, kind: fText, input: ti, init: ti.Value()}
 }
 
 func numF(key, label string, val int, help string) *field {
@@ -76,6 +98,16 @@ func numF(key, label string, val int, help string) *field {
 	f := textF(key, label, s, help)
 	f.kind = fNumber
 	f.input.CharLimit = 6
+	return f
+}
+
+// showZero makes a number field show 0 instead of leaving it empty, for
+// fields where 0 is a real value (e.g. VMess alterId) rather than "not set".
+func (f *field) showZero() *field {
+	if f.input.Value() == "" {
+		f.input.SetValue("0")
+		f.init = "0"
+	}
 	return f
 }
 
@@ -91,11 +123,15 @@ func selectF(key, label string, o []option, cur, help string) *field {
 		o = append(o, option{cur, cur})
 		sel = len(o) - 1
 	}
-	return &field{key: key, label: label, help: help, kind: fSelect, opts: o, sel: sel}
+	fl := &field{key: key, label: label, help: help, kind: fSelect, opts: o, sel: sel}
+	if len(o) > 0 {
+		fl.init = o[sel].Value
+	}
+	return fl
 }
 
 func toggleF(key, label string, on bool, help string) *field {
-	return &field{key: key, label: label, help: help, kind: fToggle, on: on}
+	return &field{key: key, label: label, help: help, kind: fToggle, on: on, initOn: on}
 }
 
 func multiF(key, label string, o []option, picked []string, help string) *field {
@@ -105,7 +141,7 @@ func multiF(key, label string, o []option, picked []string, help string) *field 
 			valid = append(valid, p)
 		}
 	}
-	return &field{key: key, label: label, help: help, kind: fMulti, opts: o, picked: valid}
+	return &field{key: key, label: label, help: help, kind: fMulti, opts: o, picked: valid, init: strings.Join(valid, "\x00")}
 }
 
 // form is a generic form screen.
@@ -194,6 +230,52 @@ func (f *form) choice(key string) string {
 }
 
 func (f *form) flag(key string) bool { return f.get(key).on }
+
+// shown reports whether a field is currently visible.
+func (f *form) shown(key string) bool {
+	for i, fl := range f.fields {
+		if fl.key == key {
+			return f.visibleAt(i)
+		}
+	}
+	panic("form: unknown field " + key)
+}
+
+// keep is the value an edit form stores for a text or select field that
+// edits orig, the stored value. same tells whether the field still belongs to
+// the stored variant (protocol, transport, security layer ..):
+//   - hidden: orig while same (data the form does not show is never dropped
+//     just because it was not shown), "" otherwise (it no longer applies);
+//   - shown and unchanged: orig verbatim while same (no trimming or
+//     substituted default on a no-op save);
+//   - otherwise the field's value (text trimmed).
+func (f *form) keep(key, orig string, same bool) string {
+	fl := f.get(key)
+	switch {
+	case !f.shown(key):
+		if same {
+			return orig
+		}
+		return ""
+	case same && !fl.changed():
+		return orig
+	case fl.kind == fSelect:
+		return f.choice(key)
+	}
+	return f.str(key)
+}
+
+// keepFlag is keep for a toggle.
+func (f *form) keepFlag(key string, orig, same bool) bool {
+	fl := f.get(key)
+	switch {
+	case !f.shown(key):
+		return same && orig
+	case same && !fl.changed():
+		return orig
+	}
+	return fl.on
+}
 
 // list is a multi-select's picked values. It is never nil: an empty result
 // means "nothing picked" (clear), which callers send as an empty list.

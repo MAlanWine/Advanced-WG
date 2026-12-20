@@ -7,6 +7,7 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"advancedwg/internal/i18n"
+	"advancedwg/internal/upgrade"
 )
 
 // cmdInfo prints what the controller detects: when the service is running
@@ -17,8 +18,11 @@ import (
 //
 //	{"version", "mode": "service"|"offline", "data_dir", "pid", "admin": bool,
 //	 "os", "lang", "xray_path", "xray_version", "xray_error", "wg_quick_tool",
-//	 "wg_tool", "wg_error", "wg_backend": "wgctrl"|"wg", "running": int}
-//	(xray_* and wg_error omitted if empty)
+//	 "wg_tool", "wg_error", "wg_backend": "wgctrl"|"wg", "running": int,
+//	 "boot_id", "exe" (service only: random ID of the service process, its binary),
+//	 "last_upgrade": UpgradeResult, "forwarding_checks": [ForwardCheck]}
+//	(xray_*, wg_error, last_upgrade and forwarding_checks omitted if empty;
+//	see doc.go)
 func (a *app) cmdInfo(args []string) error {
 	a.path = "info"
 	f := a.newFlags("info")
@@ -36,6 +40,10 @@ func (a *app) cmdInfo(args []string) error {
 	}
 	if in.Mode != "service" {
 		in.DataDir = a.dataDirPath() // not the empty placeholder used for read-only access
+		if r, err := upgrade.ReadResult(in.DataDir); err == nil && r != nil {
+			res := r.UpgradeResult
+			in.LastUpgrade = &res
+		}
 	}
 	if *js {
 		return a.printJSON(in)
@@ -65,12 +73,31 @@ func (a *app) cmdInfo(args []string) error {
 		{i18n.T("WireGuard control", "WireGuard 控制方式"), in.WGBackend},
 		{i18n.T("Running instances", "运行中的实例"), strconv.Itoa(in.Running)},
 	}
+	if in.LastUpgrade != nil {
+		rows = append(rows, [2]string{i18n.T("Last upgrade", "上次升级"), upgradeResultText(in.LastUpgrade)})
+	}
+	if len(in.ForwardChecks) > 0 {
+		var parts []string
+		for i := range in.ForwardChecks {
+			fc := &in.ForwardChecks[i]
+			parts = append(parts, fc.Name+" ("+fc.Interface+"): "+forwardSummary(fc))
+		}
+		rows = append(rows, [2]string{i18n.T("Forwarding check", "转发检查"), strings.Join(parts, "; ")})
+	}
 	w := 0
 	for _, r := range rows {
 		w = max(w, runewidth.StringWidth(r[0]))
 	}
 	for _, r := range rows {
 		a.printf("%s:%s  %s\n", r[0], strings.Repeat(" ", w-runewidth.StringWidth(r[0])), r[1])
+	}
+	for i := range in.ForwardChecks {
+		fc := &in.ForwardChecks[i]
+		if len(fc.Findings) > 0 {
+			a.println()
+			a.printf(i18n.T("Forwarding check of server %s (%s):\n", "服务端 %s (%s) 的转发检查:\n"), fc.Name, fc.Interface)
+			a.printForwardFindings(fc)
+		}
 	}
 	if in.XrayError != "" || in.WGError != "" {
 		a.println()

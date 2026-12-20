@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +34,12 @@ type Options struct {
 	// Lang (en | zh) overrides the language stored in the settings (the
 	// --lang flag of the service command line). Empty = use the settings.
 	Lang string
+
+	// upgrade replaces the system access of `advanced-wg upgrade` (tests);
+	// nil = the real binary, service manager and helper.
+	upgrade *upgradeEnv
+	// privileged replaces the caller check of the upgrade route (tests).
+	privileged func(*http.Request) error
 }
 
 // Run runs the service until it is stopped (SIGINT/SIGTERM, or the Windows
@@ -87,35 +95,69 @@ func run(ctx context.Context, o Options, eo core.Options, logw io.Writer, ready 
 	if err != nil {
 		return err
 	}
-	log.printf(i18n.T("starting (pid %d, data %s, endpoint %s)", "正在启动（pid %d，数据目录 %s，控制端点 %s）"), os.Getpid(), dir, endpoint)
-
-	res := eng.CleanupOrphans()
+	ue := o.upgrade
+	if ue == nil {
+		ue = defaultUpgradeEnv()
+	}
+	log.printf(i18n.T("starting (pid %d, version %s, data %s, endpoint %s)", "正在启动（pid %d，版本 %s，数据目录 %s，控制端点 %s）"),
+		os.Getpid(), ue.version, dir, endpoint)
+	if n := core.LegacyInsecureNotice(eng.Store.Snapshot()); n != "" {
+		log.printf("%s", n)
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		absDir = dir
+	}
+	up := &upgrader{env: ue, eng: eng, dataDir: absDir, endpoint: endpoint, log: log, bootID: newBootID()}
+	keep, marker, markerExisted := up.handoffAtStart()
+	if marker != nil {
+		log.printf(i18n.T("upgrade handoff from version %s (pid %d): taking over %d instance(s)",
+			"升级交接：来自版本 %s（pid %d），接管 %d 个实例"), marker.OldVersion, marker.OldPID, len(keep))
+	}
+	res := eng.CleanupOrphansKeep(keep)
 	for _, pid := range res.KilledXray {
 		log.printf(i18n.T("cleanup: killed leftover xray process %d", "清理：已结束残留的 xray 进程 %d"), pid)
 	}
 	for _, iface := range res.DownedWG {
 		log.printf(i18n.T("cleanup: brought down leftover WireGuard interface %s", "清理：已关闭残留的 WireGuard 接口 %s"), iface)
 	}
+	for _, iface := range res.KeptWG {
+		log.printf(i18n.T("upgrade handoff: kept WireGuard interface %s up", "升级交接：保留 WireGuard 接口 %s"), iface)
+	}
 	for _, e := range res.Errors {
 		log.printf(i18n.T("cleanup error: %s", "清理出错：%s"), e)
 	}
+	if marker != nil {
+		// first, before the control endpoint: the tunnels wait for xray
+		adopted, aerrs := eng.StartAdopted()
+		if len(adopted) > 0 {
+			log.printf(i18n.T("upgrade handoff: running again: %s", "升级交接：已恢复运行：%s"), strings.Join(adopted, ", "))
+		}
+		for _, n := range sortedKeys(aerrs) {
+			log.printf(i18n.T("upgrade handoff: starting %s failed: %v", "升级交接：启动 %s 失败：%v"), n, aerrs[n])
+		}
+		up.markAdopted(marker)
+	}
+	up.reportResult()
+	up.cleanupLeftovers(markerExisted)
 
 	l, err := ipc.Listen(endpoint, ipc.ListenOptions{Group: o.Group, SDDL: o.SDDL})
 	if err != nil {
 		eng.Close()
 		return fmt.Errorf("%s%s: %w", i18n.T("cannot listen on the control endpoint ", "无法监听控制端点 "), endpoint, err)
 	}
-	srv := ipc.NewServer(eng)
+	srv := ipc.NewServer(&controller{Engine: eng, u: up})
+	if o.privileged != nil {
+		srv.SetPrivilegedCheck(o.privileged)
+	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(l) }()
+	if marker != nil {
+		go up.watchResult(ctx, 3*time.Minute)
+	}
 
 	errs := eng.AutoStartAll()
-	names := make([]string, 0, len(errs))
-	for n := range errs {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
+	for _, n := range sortedKeys(errs) {
 		log.printf(i18n.T("auto-start of %s failed: %v", "自动启动 %s 失败：%v"), n, errs[n])
 	}
 	log.printf(i18n.T("ready, %d instance(s) running", "就绪，%d 个实例运行中"), eng.RunningCount())
@@ -135,9 +177,23 @@ func run(ctx context.Context, o Options, eo core.Options, logw io.Writer, ready 
 	}
 	_ = srv.Close()
 	_ = l.Close()
+	if up.shutdownForUpgrade() {
+		eng.Close() // only releases the runtime lock now
+		log.printf("%s", i18n.T("stopped for the upgrade (WireGuard interfaces left up)", "已为升级停止（WireGuard 接口保持运行）"))
+		return result
+	}
 	eng.Close()
 	log.printf("%s", i18n.T("stopped", "已停止"))
 	return result
+}
+
+func sortedKeys(m map[string]error) []string {
+	names := make([]string, 0, len(m))
+	for n := range m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // rotatingFile appends to a log file and truncates it when it grows past max

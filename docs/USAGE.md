@@ -15,11 +15,12 @@ This guide covers Advanced-WG 0.4.0 in detail: concepts, installation on every p
 7. [Tutorial E - declarative configuration with apply and export](#7-tutorial-e---declarative-configuration-with-apply-and-export)
 8. [Using the terminal UI](#8-using-the-terminal-ui)
 9. [Operations](#9-operations)
-10. [Command-line reference](#10-command-line-reference)
-11. [network.yaml reference](#11-networkyaml-reference)
-12. [Internals: hot updates, process supervision, security](#12-internals-hot-updates-process-supervision-security)
-13. [Troubleshooting](#13-troubleshooting)
-14. [Verifying a new installation](#14-verifying-a-new-installation)
+10. [Upgrading](#10-upgrading)
+11. [Command-line reference](#11-command-line-reference)
+12. [network.yaml reference](#12-networkyaml-reference)
+13. [Internals: hot updates, process supervision, security](#13-internals-hot-updates-process-supervision-security)
+14. [Troubleshooting](#14-troubleshooting)
+15. [Verifying a new installation](#15-verifying-a-new-installation)
 
 Conventions: commands are shown for Linux/macOS with `sudo`. On Windows, run the same commands without `sudo` in an **elevated** terminal ("Run as administrator"). `vpn.example.com`, `203.0.113.x` and all tokens and keys shown are documentation examples.
 
@@ -145,7 +146,7 @@ WireGuard control:   wgctrl
 Running instances:   2
 ```
 
-(illustrative output; a missing tool shows `NOT FOUND - <reason>` on its line, see [Troubleshooting](#13-troubleshooting)).
+(illustrative output; a missing tool shows `NOT FOUND - <reason>` on its line, see [Troubleshooting](#14-troubleshooting)).
 
 ### Windows
 
@@ -286,7 +287,7 @@ advanced-wg service [--group NAME]        # run the service in the foreground (w
 
 ### Upgrading and migrating old data
 
-- **Upgrade:** run `install` again with the new binary. It updates the binary and the service definition in place; the data directory is kept.
+- **Upgrade:** use `advanced-wg upgrade NEW_BINARY` (see [Upgrading](#10-upgrading)): it replaces the binary and restarts the service while the WireGuard interfaces stay up. Running `install` again with the new binary also works - it updates the binary and the service definition in place and keeps the data directory - but it restarts the service the normal way, which takes the tunnels down for a few seconds; and it rewrites the service definition from its own flags, so repeat `--data`, `--group` and `--lang`. For the first upgrade from a version without the `upgrade` command, see [Upgrading from a version without the upgrade command](#upgrading-from-a-version-without-the-upgrade-command).
 - **Data from versions before 0.3:** they kept their data in the per-user config directory (`~/.config/advanced-wg`, `~/Library/Application Support/advanced-wg`, `%AppData%\advanced-wg`). If install (or a command run while the service is not running) finds such data, it prints a hint. Take it over with `advanced-wg install --import-from DIR`: this copies `state.json`, and an existing `state.json` in the target is never overwritten.
 
 ### Uninstall
@@ -493,7 +494,7 @@ The chain belongs to the client and is kept when the client fetches again; fetch
 
 To remove the chain, run `client set NAME --chain ""`, or in the TUI press `e` and untick every relay node; a running client then switches to dialing the server directly without a restart. Deleting a node from the node library also removes it from every chain that uses it.
 
-Once a chain is set, **fetching the config also goes through it** (a temporary xray is started for the fetch). If a relay node is down, the fetch fails even though the server is fine, and on the server you see no traffic at all. The error then names the chain, probes the first hop, and suggests `node test` and `client set NAME --chain ""`; see [Troubleshooting](#13-troubleshooting).
+Once a chain is set, **fetching the config also goes through it** (a temporary xray is started for the fetch). If a relay node is down, the fetch fails even though the server is fine, and on the server you see no traffic at all. The error then names the chain, probes the first hop, and suggests `node test` and `client set NAME --chain ""`; see [Troubleshooting](#14-troubleshooting).
 
 ### Step 1: add nodes
 
@@ -514,7 +515,7 @@ hop1  vless     203.0.113.10:443   tcp      reality   90e38201e51f
 hop2  socks     203.0.113.20:1080  -        -         49cc8a77c584
 ```
 
-Supported protocols: vless, vmess, trojan, shadowsocks (`ss://`), socks, http. `node show` hides credentials; `node link` prints the full share link including them; `node test` measures the TCP connect latency (exit code 5 if the node is unreachable). The subscription is downloaded by the command-line process, not by the service.
+Supported protocols: vless, vmess, trojan, shadowsocks (`ss://`), socks, http (`https://` = an HTTP proxy over TLS). A link that asks to skip the certificate check (`allowInsecure=1`, `skip-cert-verify`) is imported with certificate verification on and a warning, because Xray removed allowInsecure; pin a self-signed certificate with `node set NODE --pin-cert-sha256 SHA256` instead. `node show` hides credentials; `node link` prints the full share link including them; `node test` measures the TCP connect latency (exit code 5 if the node is unreachable). The subscription is downloaded by the command-line process, not by the service.
 
 ### Step 2: use them as the client's chain
 
@@ -761,6 +762,8 @@ Then apply it for real. Applying the same file again prints `No changes.` (apply
 - Unknown fields are rejected with their line number, and only one YAML document per file is allowed.
 - A client's `join` URL fills `server`, `api_port`, `token` and `fingerprint`; fields given explicitly win over it.
 - A client's token can be inline (`token`), read from a file (`token_file`, relative to the YAML file) or from an environment variable (`token_env`); set only one. The command line resolves `token_file` / `token_env` before sending the file to the service.
+- Relative file paths (`settings` paths, `cert_file` / `key_file` of server inbounds and of `xray.inbound_copy`) are relative to the YAML file, like `token_file`. (On the command line, relative paths such as `settings set --xray-path` or `inbound add --cert-file` are relative to the current directory; both are stored as absolute paths.)
+- `export` writes every field of a node or server inbound that applies to its protocol, transport and security layer, also when it is empty or zero (e.g. `sni: ""`, a VMess `alter_id: 0`, `connect_port: 0` = the server's port, `pin_cert: false`), and a client's `chain` (`[]` = no relay chain); fields that do not apply are left out. Applying an export therefore restores these entries completely, also where values were changed since. Two exceptions on purpose: a client's empty `fingerprint` (writing it would drop a pin the client made since) and empty `settings` paths (an export moved to another machine must not reset that machine's own paths). Elsewhere an absent field is unchanged; write `field: ""` to clear one.
 - A node is either a share link (`link`; the entry name overrides the link's name; explicit fields next to it override the link's values) or explicit fields. Nodes are referenced from client chains by name.
 - A server's `xray.inbound: NAME` copies the library entry on every apply; `export` writes the server's copy inline as `xray.inbound_copy` (see [servers](#servers)).
 - `-f -` reads the file from standard input.
@@ -900,7 +903,7 @@ The same flag is set with `--autostart[=false]` on `server|client create|set`, o
 
 ### Service restarts and crashes
 
-- At service start, leftover WireGuard interfaces of instances that are not running are brought down; then the instances marked auto-start are started.
+- At service start, leftover WireGuard interfaces of instances that are not running are brought down; then the instances marked auto-start are started. The only exception is the restart during `advanced-wg upgrade`: then the new service takes the interfaces over instead (see [Upgrading](#10-upgrading)).
 - xray child processes die with the service: on Windows they are in a Job object with `KILL_ON_JOB_CLOSE`, on Linux they get `Pdeathsig` = SIGKILL. On macOS (and on every OS as a second line of defense) PID files in `<data dir>/run` are used to kill leftover processes after a crash; a process is only killed after its executable, command line and start time have been verified.
 - A crashed xray process is restarted automatically.
 - The service manager restarts a crashed service: systemd `Restart=on-failure`, launchd `KeepAlive`, Windows recovery actions (5 s / 10 s / 30 s).
@@ -913,31 +916,223 @@ The same flag is set with `--autostart[=false]` on `server|client create|set`, o
 | `state.lock` | the cross-process file lock |
 | `wg/<interface>.conf` | generated WireGuard configs (mode 0600) |
 | `xray/` | generated xray configs (validated with `xray run -test` before use) |
-| `run/` | PID files and the runtime lock (only one process runs instances) |
+| `run/` | PID files and the runtime lock (only one process runs instances); `upgrade.json` (the upgrade handoff marker, only while an upgrade runs) and `upgrade-result.json` (the result of the last upgrade) |
 | `bin/` | optional: place for an xray binary (searched automatically) |
 | `service.log` | Windows only: the service log |
+| `upgrade.log` | the log of the upgrade helper (see [Checking the result](#checking-the-result)) |
 
 All configuration files are generated and maintained by the program; do not edit them by hand (they are overwritten).
 
 ### Notes and limitations
 
 - In service mode, instances run independently of the TUI and the command line; quitting the TUI stops nothing. In embedded mode, instances stop when the TUI quits.
-- IP forwarding is not enabled on the server; for client-to-client traffic enable it yourself (Linux: `net.ipv4.ip_forward=1`).
+- IP forwarding is not enabled on the server; for client-to-client traffic enable it yourself (Linux: `net.ipv4.ip_forward=1`). On Linux the service checks this (read-only) each time a server starts: IP forwarding that is off, and a firewall (ufw, iptables, Docker, nftables) that drops forwarded traffic between the clients on the server's interface. Problems appear as `warning:` lines in `advanced-wg logs NAME` and in the service log, in `advanced-wg info`, in `server show NAME` (row `Forwarding check:`) and on the TUI server page (`f` checks again). The typical case - ping works between clients, SSH does not - is in [Troubleshooting](#14-troubleshooting).
 - IPv4 VPN subnets only.
 - Configuration commands without a running service edit the data directory directly, which is only writable by root / Administrators; run them with the same rights.
 - On macOS, `wg-quick` uses `utunN` interfaces; the real name of `awg0` is in `/var/run/wireguard/awg0.name`.
 
 ---
 
-## 10. Command-line reference
+## 10. Upgrading
+
+`advanced-wg upgrade NEW_BINARY` replaces the installed binary and restarts the service **without taking the tunnels down**: the WireGuard interfaces stay up, only the control plane and xray are restarted. It is meant for routine updates of machines you administer over SSH - including SSH sessions that run through the tunnel itself.
+
+```sh
+sudo chown root: ./advanced-wg-new && sudo chmod 755 ./advanced-wg-new   # Linux/macOS: the new file must belong to root
+sudo advanced-wg upgrade ./advanced-wg-new --dry-run       # check the new binary and print the plan; changes nothing
+sudo advanced-wg upgrade ./advanced-wg-new                 # print the plan, ask y/N, start the upgrade
+sudo advanced-wg upgrade ./advanced-wg-new --yes --wait    # no question; wait for the result
+sudo advanced-wg info                                      # version and "Last upgrade: ... succeeded"
+```
+
+On Windows, run `advanced-wg upgrade C:\Users\me\Downloads\advanced-wg.exe` in an elevated terminal.
+
+### What happens during an upgrade
+
+The upgrade runs in the service and in a helper process. The command line only sends the request (`POST /v1/upgrade` on the control endpoint) and returns as soon as the service has accepted it.
+
+1. **Hand-over.** The command refuses the binary the service runs from (exit code 2), checks the original file ([Who may upgrade](#who-may-upgrade)), copies it - from the same open file - into a private directory of the service, `<data dir>/run/incoming-<12 hex digits>/`, and sends that path: the service may not see the original (systemd's `PrivateTmp` hides `/tmp`; macOS privacy protection hides folders such as `~/Downloads` from daemons). The copy is deleted right after the request; leftovers are removed at the next service start.
+2. **Check.** The service checks the directory of the installed binary, copies the file next to the installed binary (`.advanced-wg.upgrade-<12 hex digits>`, plus `.exe` on Windows; on the same file system) and runs `<copy> version --json` directly, never through a shell. The version must parse, the OS and architecture must be the same as the running ones, the binary must support the upgrade handoff (`"handoff": 1` in its `version --json`), and it must be newer than the running version (same version or downgrade: `--force`).
+3. **Replace.** The checked copy replaces the installed binary atomically; the previous binary is kept as `<binary>.old` (see [Platform details](#platform-details)).
+4. **Handoff marker.** The service writes `<data dir>/run/upgrade.json`: old and new version, the backup path, the identity of the service process (a random boot ID, which unlike a PID is never reused) and the running instances, complete with the hash of each interface's WireGuard configuration, its generation and whether it was in sync. Because the marker is complete at this point, the takeover stays seamless even if the old service is killed instead of stopping cleanly.
+5. **Helper.** The service starts `advanced-wg upgrade-helper` (a hidden command of the **new** binary) detached from itself, so that the helper survives the service stop. The helper restarts the service through the service manager. If someone else stops or restarts the service before the helper does, the helper does nothing (see [Health check and automatic rollback](#health-check-and-automatic-rollback)).
+6. **The old service stops its control plane only.** Because the marker names this process, it stops the control endpoint, the config services of servers and xray, but leaves the WireGuard interfaces up. An instance whose last change had already failed to apply (out of sync) is stopped completely instead; the new service starts it again the normal way. Without such a marker - any normal stop - the service behaves exactly as before: the interfaces go down.
+7. **The new service takes over.** A marker written less than 2 minutes ago tells the new service not to clean up the listed interfaces (leftover xray processes are killed as usual). For every listed instance whose interface is still up and whose WireGuard configuration still has the recorded hash, WireGuard is not touched: only xray (reusing the config file that was already tested) and the config service are started, before the control endpoint opens, so the tunnels come back first. An instance whose configuration changed, whose interface has gone, or that was out of sync, is started the normal way (interface rebuilt). Then the auto-start instances are started as usual.
+8. **Health check.** The helper checks the new service ([Health check and automatic rollback](#health-check-and-automatic-rollback)), records the result in `<data dir>/run/upgrade-result.json` and removes the marker.
+
+### What is interrupted, and for how long
+
+| What | During an upgrade |
+|---|---|
+| WireGuard interfaces, peers and addresses | stay up; not rebuilt when their configuration is unchanged |
+| Direct WireGuard tunnels (UDP) | not interrupted |
+| Tunnels carried by xray (client in Xray mode, relay chains, a server's Xray inbound) | pause while xray restarts: usually well under a second (about 100 ms in the automated handoff test with real xray, which runs both services in one process; a real restart adds starting the new process and the service manager's own delay). TCP connections through the tunnel, such as SSH, retransmit and continue. When a server is upgraded, its Xray-mode clients reconnect with the next packet WireGuard sends |
+| Config service of a server (service port, default 7600/tcp) | unavailable while the service restarts; a `client fetch` at that moment fails and can simply be repeated |
+| Control endpoint (TUI, command line) | unavailable while the service restarts; runtime commands (`instance status`, `logs`, ...) fail with exit code 6 meanwhile - run them again (configuration commands save to `state.json` directly, as when the service is not running) |
+| An instance whose WireGuard configuration changed, or whose last change had failed to apply | rebuilt, which interrupts it like `instance restart` (a few seconds) |
+
+### Platform details
+
+| | Linux (systemd) | macOS (launchd) | Windows |
+|---|---|---|---|
+| Replacing the binary | copy next to it and fsync; keep the old file as `advanced-wg.old` (hard link, or a copy); `rename` the copy over `/usr/local/bin/advanced-wg`; sync the directory | same as Linux | a running `.exe` cannot be overwritten, but it can be renamed: `advanced-wg.exe` -> `advanced-wg.exe.old` (`.old.1` to `.old.9` if older backups are still locked), then the checked copy -> `advanced-wg.exe` |
+| Starting the helper | `systemd-run --unit advanced-wg-upgrade-<unix seconds> --collect --quiet ...`: its own transient unit, outside the service's cgroup (`KillMode=control-group` would otherwise end it together with the old service) | in a new session (`setsid`), so that launchd's process-group kill of the stopping job does not reach it | detached: no console, a new process group, outside the service's job object where Windows allows it; never in the kill-on-close job object of the xray processes. If the service itself runs in a job object that kills its processes when it closes and allows no breakaway, the upgrade is refused (exit code 2) |
+| Restarting the service | `systemctl restart advanced-wg` | `launchctl kill 15 system/com.alanwine.advanced-wg` (SIGTERM, so the old service can stop for the upgrade), wait up to 30 s until the process has changed (launchd's `KeepAlive` restarts it), then `launchctl kickstart system/com.alanwine.advanced-wg` | stop the service `advanced-wg` through the Service Control Manager, wait until it has stopped, start it |
+| WireGuard during the handoff | kernel interfaces stay up | `wg-quick` and the `wireguard-go` it starts run in their own process group, so they outlive the service process | the tunnel services `WireGuardTunnel$<interface>` (registered by `wireguard.exe`) are neither stopped nor uninstalled |
+| Backup after a successful upgrade | `advanced-wg.old` is kept (one generation) for a manual rollback | `advanced-wg.old` is kept | `advanced-wg.exe.old` is deleted by the helper (if it is still locked: at the next service start) |
+
+The service accepts an upgrade only if it is the process the service manager runs (checked with `systemctl show -p MainPID`, `launchctl print`, or the process ID the Service Control Manager reports): a service started by hand in the foreground (`advanced-wg service`) refuses, because the helper could not restart it. On Linux, `systemd-run` must be available; on Linux without systemd, stop the service with your init system and replace the file in [offline mode](#when-the-service-is-not-running).
+
+### The upgrade command
+
+```
+advanced-wg upgrade NEW_BINARY [--dry-run] [--yes|-y] [--force] [--wait] [--json]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--dry-run` | check NEW_BINARY and print the plan; nothing is changed. With the service running, the same caller, service-manager, file and directory checks as for a real upgrade apply (steps 1-2 above; the copy next to the binary is deleted again); in offline mode a copy in a temporary directory is run as the current user. Not together with `--wait` |
+| `--yes`, `-y` | do not ask. Without it, on a terminal the command prints the plan and asks `Proceed? [y/N]`. When standard input is not a terminal (scripts, `ssh host 'cmd'`), or with `--json`, `--yes` is **required** (except for `--dry-run`); without it the command stops with exit code 2 |
+| `--force` | allow the same version or a downgrade |
+| `--wait` | after the service has accepted the upgrade, wait until the helper recorded the result (up to 3 minutes, polling every second and reconnecting while the service restarts), and print it |
+| `--json` | print the plan as JSON; with `--wait`: `{"plan": ..., "result": ...}` ([JSON output](#json-output)) |
+
+`upgrade` is the only command that may ask a question. The plan lists the steps for this machine. Abbreviated example for Linux (illustrative versions and paths):
+
+```
+== Upgrade plan (linux) ==
+Installed binary:    /usr/local/bin/advanced-wg  (0.4.0)
+New binary:          /home/admin/advanced-wg-0.5.0  (0.5.0, linux/amd64)
+Backup:              /usr/local/bin/advanced-wg.old
+Running instances:   hq (awg0), branch (awg1)
+
+Steps:
+   1. Check the new binary: copy it to /usr/local/bin/.advanced-wg.upgrade-XXXXXXXXXXXX and run `version --json` (version, linux/amd64, handoff support)
+   ...
+   5. Start the helper in its own transient systemd unit (outside the service's cgroup): $ systemd-run --unit advanced-wg-upgrade-1767225600 ...
+   6. Helper: $ systemctl restart advanced-wg
+   7. Old service: stops the control endpoint, the config services and xray; the WireGuard interfaces awg0, awg1 stay up
+   8. New service: takes awg0, awg1 over (unchanged configuration: not rebuilt; changed: rebuilt) and starts xray again right away
+   9. Helper: health check within 30s: the control endpoint answers, version 0.5.0, every instance that was running is running and in sync
+  10. On failure: restore /usr/local/bin/advanced-wg.old, restart once more (never a second rollback); the reason goes to /var/lib/advanced-wg/run/upgrade-result.json and the service log
+  11. On success: remove the marker; /usr/local/bin/advanced-wg.old is kept for a manual rollback
+
+Notes:
+  - Kernel WireGuard interfaces stay up. A userspace wireguard-go (no kernel module) runs in the service's cgroup and stops with it: such an interface is rebuilt.
+  ...
+  - If the service is stopped or restarted by someone else before the helper restarts it, the helper does nothing (the new binary runs from the next start, unchecked); stopping it during the health check counts as a failure and is rolled back.
+```
+
+Once the upgrade is accepted, the command says so (`Accepted: the service is restarting now ...`) and returns; with `--wait` it then prints `upgrade <old> -> <new> succeeded` or the reason it failed.
+
+Exit codes of `upgrade`:
+
+| Code | When |
+|---|---|
+| 0 | the upgrade was accepted (without `--wait`) or succeeded (with `--wait`); `--dry-run`: the check passed; offline mode: the file was replaced |
+| 1 | with `--wait`: the upgrade failed, was rolled back, or no result arrived within 3 minutes; the question was answered with "no" (`cancelled`); the running service is too old to know the upgrade - the message lists the steps ([first upgrade](#upgrading-from-a-version-without-the-upgrade-command)); the helper could not be started; offline mode: the service is installed, but the binary it runs cannot be determined; other errors |
+| 2 | NEW_BINARY is missing or not a regular file; it is the binary the service runs from (offline mode: the binary that would be replaced); it is not an advanced-wg binary that runs on this system (`version --json` fails); it is for another OS or architecture; same version or older without `--force`; it does not support the upgrade handoff (service mode only); `--yes` is missing (no terminal, or `--json`); `--wait` with `--dry-run`; the service is not run by its service manager, `systemd-run` is missing, or (Windows) the service's job object would end the helper |
+| 7 | the caller is not root / an elevated Administrator / SYSTEM, also for `--dry-run` ([Who may upgrade](#who-may-upgrade)); Linux/macOS: the new file or the directory of the binary that is replaced can be written by other users; offline mode: no permission to write the directory of the binary |
+| 8 | another upgrade is still in progress: its marker is less than 10 minutes old (a marker older than 2 minutes that no new service has taken over is removed when the service starts) |
+
+The hidden `upgrade-helper` exits with 3 when no upgrade is in progress. Exit code 6 does not occur: without a running service, `upgrade` switches to offline mode.
+
+#### When the service is not running
+
+If the service is not running (stopped, or not installed), `upgrade` replaces the file itself (offline mode): the same checks of the new file and of the binary's directory, `version --json`, platform and version (handoff support is not required here), the same replacement keeping `.old`, but no marker, no helper and no restart. `--dry-run` runs a copy in a temporary directory as the current user.
+
+The binary that offline mode replaces is the **installed service binary**, as registered with the service manager (the `ExecStart` of the systemd unit, the program in the launchd plist, the binary path of the Windows service) - whichever `advanced-wg` you run the command with, including the new file itself:
+
+```sh
+sudo ./advanced-wg-new upgrade ./advanced-wg-new --yes     # service stopped: replaces the installed binary
+```
+
+Only when the service is not installed does it replace the program you run. If the service is installed but its binary cannot be determined, the command stops (exit code 1): replace that binary by hand. The version that is replaced is read from the installed binary (`version --json`); if that is not possible it shows as `unknown`, and any version of the new file is accepted. Afterwards start the service: `advanced-wg service start`. On Windows the `.old` file is deleted at the next service start (if it is not in use); on Linux/macOS it is kept.
+
+### Who may upgrade
+
+- `upgrade` makes the service run the new file as root / LocalSystem. Only **root** (Linux/macOS) or an **elevated Administrator or SYSTEM** (Windows) may request it - also for `--dry-run`, and **also when** `install --group NAME` lets a group use the control endpoint. The service checks the identity of the caller on the connection itself (Linux `SO_PEERCRED`, macOS `LOCAL_PEERCRED`, Windows the token of the named-pipe client's process); members of the group get exit code 7. If the identity cannot be determined, the request is refused.
+- Linux/macOS, the new file: the command checks the **original** file - on the opened file, and the copy it hands over is made from that same open file - also in offline mode. It must be owned by root (when you run the command without root and the service is not running: by root or by you) and must not be writable by group or others. Fix it with `sudo chown root: FILE` and `sudo chmod go-w FILE` (exit code 7 otherwise). A file you downloaded as a normal user therefore has to be given to root first.
+- Linux/macOS, the directory of the binary that is replaced: it must be owned by root (or by the user running the command) and must not be writable by group or others (a world-writable sticky directory is refused as well) - otherwise another user could swap the binary between the check and the final rename. Refused with exit code 7; for example a Homebrew-owned `/usr/local/bin` on an Intel Mac. Then replace the binary by hand (`service stop`, copy, `service start`).
+- The binary the service runs from cannot be given as the new file (exit code 2).
+- Windows: only the caller is checked, no file or directory checks; `%ProgramFiles%` and the data directory (where the hand-over copy lies) are writable only by Administrators and SYSTEM.
+
+### Health check and automatic rollback
+
+After restarting the service, the helper checks it for up to **30 seconds**:
+
+- the control endpoint answers;
+- the service reports the new version, from a new process (a different boot ID, shown as `boot_id` by `info --json`);
+- every instance that was running **and in sync** before the upgrade is running and in sync again (`in_sync`).
+
+Only warnings (shown with the result), never a rollback: an instance that was running but whose last change had already failed to apply before the upgrade (it is started again the normal way and may fail for the same reason), and an auto-start instance that was not running before the upgrade either.
+
+**Someone else stops the service.** If an administrator stops or restarts the service after the upgrade was accepted but **before** the helper restarts it, the helper does nothing - no restart, no check, no rollback. The new binary is already installed and runs from the next start, unchecked; the result reads `upgrade <old> -> <new> failed: the service was stopped or restarted by someone else before the upgrade restart: ...`. Stopping the service **during** the 30-second health check counts as a failure: it is rolled back and restarted. The plan states both rules in its notes.
+
+If the check fails, the helper rolls back **once**: it marks the handoff as `rolling_back`, restores `<binary>.old` over the installed binary (Windows: the failed binary is renamed to `advanced-wg.exe.failed-<time>` and deleted when possible, at the latest at a service start), restarts the service - the restored version takes the interfaces over in the same way - and checks the restored version. It never rolls back a second time. The result then reads `upgrade <old> -> <new> failed and was rolled back: <reason>`, and the restored service writes the reason to the service log. If restoring or restarting the old version fails too, the result adds `rollback problem: ...` (the service logs it as well): restore by hand ([Manual rollback](#manual-rollback)) and read the logs.
+
+Typical reasons: `the control endpoint does not answer: ...` (the new version does not start; see the service log), `the service runs version X, expected Y`, `the service was not restarted (still the same process)`, `instances not healthy: c1: not in sync (<last error>)`. Typical warnings: `instance c1: ... (its last change had already failed to apply before the upgrade)`, `auto-start instance c2: not running (it was not running before the upgrade either)`.
+
+### Manual rollback
+
+- **Linux / macOS:** the previous binary is kept as `/usr/local/bin/advanced-wg.old`. Upgrade back to it: `sudo advanced-wg upgrade /usr/local/bin/advanced-wg.old --force`. This is seamless as long as that version supports the upgrade handoff; afterwards `.old` holds the newer version. If it does not (`... does not support the seamless upgrade handoff`), replace it in offline mode: `sudo advanced-wg service stop`, `sudo advanced-wg upgrade /usr/local/bin/advanced-wg.old --force --yes`, `sudo advanced-wg service start` - the tunnels go down while the service is stopped.
+- **Windows:** `advanced-wg.exe.old` is deleted after a successful upgrade. Keep the previous release's file yourself and upgrade back to it: `advanced-wg upgrade C:\path\to\previous\advanced-wg.exe --force`.
+
+### Checking the result
+
+- `advanced-wg info` and `advanced-wg service status` show the running version and a row `Last upgrade:`, for example `upgrade 0.4.0 -> 0.5.0 succeeded (2026-12-20 10:15:02)` or `upgrade ... failed and was rolled back: <reason>`. With `--json`: the field `last_upgrade`; `info --json` also shows the service's `boot_id` and the binary it runs from, `exe` ([JSON output](#json-output)).
+- `<data dir>/upgrade.log` is the helper's own log (restart, health check, rollback); if it is larger than 1 MiB when a helper starts, it is started anew. On Linux the same lines are in the journal of the helper's transient unit: `journalctl -u 'advanced-wg-upgrade-*'`.
+- The service log ([Logs](#logs)): the old service writes `upgrade <old> -> <new> accepted ...` and `stopped for the upgrade (WireGuard interfaces left up)`; the new one `upgrade handoff from version ...`, `upgrade handoff: kept WireGuard interface awg0 up`, `upgrade handoff: running again: ...` and, when the helper has finished, `upgrade <old> -> <new> succeeded` (or the reason of the rollback). The instance log (`advanced-wg logs NAME`) says whether the interface was taken over unchanged or rebuilt.
+- `<data dir>/run/upgrade-result.json` holds the last result; `<data dir>/run/upgrade.json` exists only while an upgrade is in progress.
+
+### Upgrading over SSH through the tunnel
+
+A common case: you reach a machine over SSH through its own Advanced-WG tunnel (for example `ssh admin@10.66.0.1` from a client).
+
+- **The session survives.** The interface and its addresses stay. A direct WireGuard tunnel does not pause at all; a tunnel through xray pauses briefly while xray restarts. SSH runs over TCP, retransmits and continues; at most, output stalls for a moment.
+- **tmux or screen is not required.** The command returns as soon as the service has accepted the upgrade; the rest runs in the service and in the detached helper. If the SSH session drops anyway, the upgrade continues. (They do no harm either.)
+- **Seeing the result:** add `--wait` to see it in the same session, or log in again after about 30 seconds and run `advanced-wg info`.
+- **The first time on a machine, keep a second way in** that does not depend on the tunnel - the provider's console, out-of-band access, or SSH to the public address - in case the tunnel is interrupted for longer: when an interface is rebuilt ([Limitations](#limitations)), or during a rollback (up to 30 s of health check, then a second restart). Run `--dry-run` first: the plan lists the instances that are handed over.
+- **Verifying that the session survived:** before the upgrade, open a second SSH session through the tunnel and run a timestamp loop in it: `while true; do date +%T.%N; sleep 0.2; done`. Run the upgrade with `--wait` in the first session. Afterwards the loop is still printing in the same session, and the largest gap between two lines is the interruption. Alternatively run `ping -i 0.2 <VPN address>` from the other end (Windows: `ping -t <VPN address>`) and count lost replies.
+
+### Upgrading from a version without the upgrade command
+
+The seamless path needs the upgrade route in the **running service**. A service whose binary does not have it - `advanced-wg version --json` of the installed binary prints no `"handoff"` field, or the installed `advanced-wg upgrade` answers `unknown command "upgrade"` - must be upgraded once with the service stopped, which takes the tunnels down between the first and the last step. Run the **new** binary (as root; on Windows in an elevated terminal):
+
+```sh
+sudo ./advanced-wg-new service stop
+sudo ./advanced-wg-new upgrade ./advanced-wg-new --yes    # offline mode: replaces the installed service binary
+sudo ./advanced-wg-new service start
+```
+
+If you try `sudo ./advanced-wg-new upgrade ./advanced-wg-new` while the old service runs, it stops with `the running service is too old for a seamless upgrade (it has no upgrade route) ...` (exit code 1) and prints exactly these three steps with the path of the program you ran.
+
+Stopping the old service stops all instances and brings their interfaces down; after `service start` only **auto-start** instances run again - start the others with `advanced-wg instance start NAME`. If you are connected through the tunnel, have a second way in. From then on, `advanced-wg upgrade` works seamlessly.
+
+Alternative: `sudo ./advanced-wg-new install` also copies the new binary to the standard location and restarts the service (Windows: stops it, replaces the file, starts it), but it rewrites the service definition from its own flags: repeat the options of the first install (`--data`, `--group`, `--lang`), or they are reset to the defaults.
+
+### Limitations
+
+- **Linux with the userspace `wireguard-go`.** Without the kernel module, `wg-quick` falls back to `wireguard-go`, which runs in the service's cgroup and ends with the old service (`KillMode=control-group`). The interface disappears and the new service rebuilds it: an interruption like `instance restart`. Linux kernels from 5.6 on include WireGuard.
+- **macOS is not yet verified on real hardware.** That `wireguard-go` (in its own process group) and the helper (in its own session) survive the restart (`launchctl kill 15`, then `launchctl kickstart`) follows from the design but has not been tested. If `wireguard-go` does end, the new service rebuilds the interface (a short interruption).
+- **Binary directory writable by other users** (for example a Homebrew-owned `/usr/local/bin` on Intel Macs): `upgrade` refuses with exit code 7, also in offline mode; replace the binary by hand.
+- **A changed WireGuard configuration means a rebuild.** The takeover compares a hash of the rendered WireGuard configuration of each interface. If a new version renders it differently, or the saved configuration differs from what the interface runs, that instance is rebuilt (the instance log says `the configuration of awg0 changed (or was not recorded); rebuilding the interface`).
+- **An instance whose last change had failed to apply** (`instance status` shows an error, not in sync) is stopped completely by the old service and started again the normal way by the new one (interface rebuilt). If it does not come back in sync, that is only a warning, not a reason to roll back.
+- **One upgrade at a time.** A new request is refused (exit code 8) while an earlier upgrade has not finished. A marker left by a helper that ended or crashed is removed at the next service start once it is older than 2 minutes, and blocks new upgrades for at most 10 minutes.
+- **Verification.** The upgrade is covered by automated tests (fake WireGuard backend, real xray), but the service-manager steps (systemd-run and systemctl, launchctl, the Service Control Manager), the caller checks on Linux/macOS, real WireGuard interfaces and the real interruption including process start have not yet been verified on real machines. Please report results ([verification checklist](#15-verifying-a-new-installation)).
+
+---
+
+## 11. Command-line reference
 
 ```
 advanced-wg [global flags]                      open the TUI
-advanced-wg [global flags] <command> [args]     run a command (never prompts)
+advanced-wg [global flags] <command> [args]     run a command (never prompts; except
+                                                upgrade on a terminal without --yes)
 advanced-wg help [command]  |  advanced-wg <command> --help
 ```
 
-Commands never ask questions, so they are safe in scripts. Destructive operations need `--yes`. Instances, nodes and server inbounds can be given **by name or by ID**; if a name matches more than one entry, use the ID (shown by `instance list` / `node list` / `inbound list`). `--if-not-exists` on `server|client create` makes scripts re-runnable: if the entry exists, it is printed and the exit code is 0.
+Commands never ask questions, so they are safe in scripts (the one exception: `upgrade` on a terminal without `--yes` shows its plan and asks before it starts). Destructive operations need `--yes`. Instances, nodes and server inbounds can be given **by name or by ID**; if a name matches more than one entry, use the ID (shown by `instance list` / `node list` / `inbound list`). `--if-not-exists` on `server|client create` makes scripts re-runnable: if the entry exists, it is printed and the exit code is 0.
 
 ### Global flags and environment
 
@@ -955,7 +1150,8 @@ Global flags go before the command; `--data` and `--socket` are also accepted af
 ```
 advanced-wg server create --name NAME [options] [--if-not-exists] [--json]
 advanced-wg server set NAME [options] [--no-wait] [--json]
-advanced-wg server show NAME [--json]            token, fingerprint, ports, firewall ports, join URL template
+advanced-wg server show NAME [--json]            token, fingerprint, ports, firewall ports, join URL template,
+                                                 forwarding check (running server, Linux)
 advanced-wg server join-url NAME --host ADDRESS [--port P] [--json]
 advanced-wg server token NAME [--regenerate --yes] [--json]
 advanced-wg server peers NAME [--json]           registered clients with live statistics (needs the service)
@@ -968,11 +1164,11 @@ Options of `create` / `set`:
 | Option | Meaning | Default |
 |---|---|---|
 | `--name NAME` | instance name (`set`: rename) | |
-| `--iface NAME` | WireGuard interface | first free `awgN` |
+| `--iface NAME` | WireGuard interface (`""` = the first free `awgN`) | first free `awgN` |
 | `--api-port P` | TCP port of the config service | 7600 |
 | `--wg-port P` | WireGuard UDP port | 51820 |
 | `--subnet CIDR` | VPN subnet (the server is `.1`) | 10.66.0.0/24 |
-| `--mtu N` | MTU | 1420 |
+| `--mtu N` | MTU (`0` = 1420) | 1420 |
 | `--xray` / `--no-xray` | enable or disable the Xray inbound | enabled |
 | `--xray-port P` | Xray TCP port | 8443 |
 | `--inbound NAME\|ID\|auto` | copy a [server inbound library](#inbound) entry into the server, or `auto` for the automatic VLESS + REALITY inbound; a port in the entry sets the Xray port unless `--xray-port` is given | auto |
@@ -1005,7 +1201,7 @@ advanced-wg client show NAME [--json]
 | `--mode direct\|xray` | WireGuard straight over UDP, or carried over Xray (default direct) |
 | `--local-port P` | local UDP port of the Xray tunnel (default 51821) |
 | `--chain n1,n2` | relay nodes, names or IDs, first hop first (`""` clears) |
-| `--iface NAME` | WireGuard interface |
+| `--iface NAME` | WireGuard interface (`""` = the first free `awgN`) |
 | `--autostart[=false]` | start with the service |
 | `--fetch` | (`create`) fetch the config from the server right away |
 | `--if-not-exists` | (`create`) if the client exists, print it and exit 0 |
@@ -1025,7 +1221,7 @@ advanced-wg node test NODE [--json]       TCP connect latency
 advanced-wg node delete NODE --yes [--json]
 ```
 
-Fields (same as the TUI node form): `--name`, `--protocol` (vless | vmess | trojan | shadowsocks | socks | http), `--address`, `--port`, `--uuid`, `--password`, `--username`, `--method`, `--alter-id`, `--flow`, `--network` (tcp | ws | grpc | httpupgrade | xhttp), `--security` (none | tls | reality), `--sni`, `--alpn`, `--fingerprint`, `--public-key`, `--short-id`, `--spider-x`, `--path`, `--host`, `--allow-insecure[=false]`. Changing a node updates every running client that uses it. Nodes are relay hops only; server inbounds have their own command group (below) and cannot be converted to or from nodes.
+Fields (same as the TUI node form): `--name`, `--protocol` (vless | vmess | trojan | shadowsocks | socks | http), `--address`, `--port`, `--uuid`, `--password`, `--username`, `--method`, `--alter-id`, `--flow`, `--network` (tcp | ws | grpc | httpupgrade | xhttp), `--header-type` (none | http; tcp HTTP header obfuscation with `--host` and `--path`), `--security` (none | tls | reality), `--sni`, `--alpn`, `--fingerprint`, `--public-key`, `--short-id`, `--spider-x`, `--path`, `--host`, `--pin-cert-sha256` (TLS: SHA-256 of the server certificate, colons allowed; pins a self-signed certificate). `--name ""` sets the name to the address. `--allow-insecure` is refused (Xray removed allowInsecure; use `--pin-cert-sha256`); `--allow-insecure=false` only clears it on a node saved by an older version. `node link` fails (exit code 2) when the link format cannot carry the node's settings (e.g. TLS on a SOCKS node): use `export` for such nodes. Changing a node updates every running client that uses it. Nodes are relay hops only; server inbounds have their own command group (below) and cannot be converted to or from nodes.
 
 ### inbound
 
@@ -1045,11 +1241,11 @@ The server inbound library ([Tutorial D](#6-tutorial-d---the-server-inbound-libr
 | `--name NAME` | entry name (unique, case-insensitive; `auto` is reserved) |
 | `--protocol P` | `vless`, `vmess`, `trojan` or `shadowsocks` |
 | `--port P` | Xray TCP port set on a server that copies the entry (`0` or absent: keep the server's `--xray-port`) |
-| `--uuid ID` | vless / vmess user ID (generated if absent) |
-| `--password PW` | trojan password, or the Shadowsocks 2022 key in base64 (generated if absent) |
+| `--uuid ID` | vless / vmess user ID (generated if absent or empty) |
+| `--password PW` | trojan password, or the Shadowsocks 2022 key in base64 (generated if absent or empty) |
 | `--method M` | `2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm` or `2022-blake3-chacha20-poly1305` |
 | `--network N` | `tcp`, `ws`, `httpupgrade`, `xhttp` or `grpc` (allowed values depend on protocol and security) |
-| `--path P` | ws / httpupgrade / xhttp path, or the gRPC service name (generated if absent) |
+| `--path P` | ws / httpupgrade / xhttp path, or the gRPC service name (generated if absent or empty) |
 | `--host H` | HTTP Host header (ws / httpupgrade / xhttp) |
 | `--security S` | `none`, `tls` or `reality` |
 | `--cert-file F`, `--key-file F` | `tls`: PEM certificate and private key files on the server |
@@ -1057,8 +1253,8 @@ The server inbound library ([Tutorial D](#6-tutorial-d---the-server-inbound-libr
 | `--pin-cert[=false]` | `tls`: clients pin the certificate's SHA-256 (self-signed certificates) |
 | `--reality-dest HOST:PORT` | `reality`: target (default `www.microsoft.com:443`) |
 | `--reality-server-names LIST` | `reality`: comma-separated server names (default: the target host) |
-| `--reality-private-key K` | `reality`: x25519 private key (generated if absent; the public key is derived) |
-| `--reality-short-id HEX` | `reality`: short ID (generated if absent) |
+| `--reality-private-key K` | `reality`: x25519 private key (generated if absent or empty; the public key is derived) |
+| `--reality-short-id HEX` | `reality`: short ID (generated if absent or empty) |
 | `--connect-address HOST` | address clients dial instead of the server address (for example a CDN domain) |
 | `--connect-port P` | port clients dial (default: the server's Xray port) |
 | `--sni NAME` | server name clients send (`tls`: default the Host header; `reality`: one of the server names) |
@@ -1108,6 +1304,15 @@ advanced-wg version [--json]
 
 See [Installation](#install-options) for install, uninstall and service.
 
+### upgrade
+
+```
+advanced-wg upgrade NEW_BINARY [--dry-run] [--yes|-y] [--force] [--wait] [--json]
+                                                 (root / elevated Administrator only)
+```
+
+Replaces the installed binary and restarts the service with a handoff: WireGuard interfaces stay up, xray restarts. `--dry-run` checks and prints the plan; `--yes` is required without a terminal and with `--json` (except for `--dry-run`); `--force` allows the same version or a downgrade; `--wait` waits for the result (exit code 1 if it failed or was rolled back). When the service is not running, the installed service binary is replaced (the program you run, if the service is not installed), without a restart; NEW_BINARY may be the program you run. On Linux/macOS the new file must belong to root and not be writable by group/others, and the directory of the replaced binary must not be writable by other users. The result appears in `info` and `service status` (`Last upgrade`). Details, platform behaviour, exit codes and rollback: [Upgrading](#10-upgrading). `upgrade-helper` is a hidden command the service starts during an upgrade; do not run it yourself.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -1134,8 +1339,23 @@ Status      {"running": bool, "busy": bool, "since": time (omitted if empty),
              "last_error": string (omitted if empty), "applied_at": time (omitted if empty)}
 
 Instance    {"id", "name", "kind": "server"|"client", "interface", "auto_start": bool,
-             "status": Status, "server": Server (show only), "client": Client (show only)}
+             "status": Status, "server": Server (show only), "client": Client (show only),
+             "forwarding_check": ForwardCheck (server show of a running server on Linux only,
+                                 else omitted)}
             (instance list = [Instance]; instance status NAME = Instance, without NAME = [Instance])
+
+ForwardCheck  (read-only check of a running server on Linux: IP forwarding off, or ufw /
+              iptables / Docker / nftables dropping traffic between its clients; run by the
+              service when the server starts, again on request when older than a minute)
+            {"instance_id", "name", "interface", "checked_at": time,
+             "findings": [{"kind": "forwarding_off"|"forward_dropped"|"unknown",
+                           "family": "ipv4"|"ipv6"|"ipv4+ipv6",
+                           "source": "sysctl"|"ufw"|"iptables"|"ip6tables"|"docker"|"nftables",
+                           "message", "fix": [command], "note" (omitted if empty),
+                           "text" (message, fix and note as one paragraph)}]
+                         ([] = no problem found),
+             "checked": [string], "skipped": [string] (both omitted if empty)}
+            (texts are in the language of the service)
 
 Server      {"api_port", "wg_port", "subnet", "mtu", "public_key", "token", "fingerprint",
              "xray": {"enabled": bool, "port", "security": "reality"|"none"|"tls", "reality_dest",
@@ -1151,7 +1371,7 @@ CopiedInbound  (a server inbound library entry copied into the server; omitted w
                server uses the automatic VLESS + REALITY inbound)
             {"protocol": "vless"|"vmess"|"trojan"|"shadowsocks",
              "network": "tcp"|"ws"|"httpupgrade"|"xhttp"|"grpc", "security": "none"|"tls"|"reality",
-             "method", "path", "host", "sni", "cert_file", "key_file", "pin_cert": bool,
+             "method", "path", "host", "sni", "fingerprint", "cert_file", "key_file", "alpn", "pin_cert": bool,
              "reality_dest", "reality_server_names", "reality_public_key", "reality_short_id",
              "connect_address", "connect_port", "copied_from"}   (optional fields omitted if empty)
 
@@ -1189,13 +1409,17 @@ server peers         {"instance": name, "running": bool, "peers": [{"name", "ip"
 server remove-peer   {"removed": Peer (as in peers), "apply": Apply}
 
 Node        {"id", "name", "protocol", "address", "port", "username", "method", "alter_id",
-             "flow", "network", "security", "sni", "alpn", "fingerprint", "public_key",
-             "short_id", "spider_x", "path", "host", "allow_insecure", "has_credentials": bool}
-            (optional fields omitted if empty; UUID and password are never shown: use node link)
+             "flow", "network", "header_type", "security", "sni", "alpn", "fingerprint", "pin_cert_sha256", "public_key",
+             "short_id", "spider_x", "path", "host", "allow_insecure" (only a node saved by an older
+             version; it cannot be used: Xray removed allowInsecure), "has_credentials": bool}
+            (optional fields omitted if empty, except alter_id, which VMess nodes always
+             carry, also when 0; UUID and password are never shown: use node link)
             node list = [Node]; node show / node add = Node
-node import          {"added": [Node], "errors": [string]}
+node import          {"added": [Node], "errors": [string], "warnings": [string]}  (warnings: per-node notes,
+                      e.g. a link asked to skip the certificate check, which was dropped)
 node set             {"node": Node, "apply": [Apply] (running clients using the node)}
-node link            {"id", "name", "link"}
+node link            {"id", "name", "link"}  (exit code 2 when the link format cannot carry the
+                      node's settings, e.g. TLS on a SOCKS node)
 node test            {"id", "name", "ok": bool, "latency_ms": float, "error": string}
 
 Inbound     {"id", "name", "protocol": "vless"|"vmess"|"trojan"|"shadowsocks", "port" (0 = the
@@ -1220,8 +1444,26 @@ export               the network.yaml document as JSON (same field names)
 service status       {"installed": bool, "running": bool, "detail" (omitted if empty), "endpoint",
                       "reachable": bool, "access": "ok"|"denied"|"unavailable",
                       "version", "data_dir" (both omitted unless access is ok),
-                      "running_instances": int}
-version              {"version", "os", "arch"}
+                      "running_instances": int,
+                      "last_upgrade": UpgradeResult (omitted if there was none)}
+version              {"version", "os", "arch", "handoff": int (upgrade handoff protocol, 1;
+                      missing in versions without the upgrade command)}
+
+UpgradeResult        {"time", "from", "to", "ok": bool, "rolled_back": bool,
+                      "reason" (omitted if empty), "warnings": [string] (omitted if none),
+                      "rollback_error" (omitted if empty)}
+                     (info --json and service status --json: "last_upgrade", omitted if none)
+info (upgrade fields) "boot_id" (random ID of the service process), "exe" (the binary the
+                      service runs from), both service mode only and omitted otherwise;
+                      "last_upgrade": UpgradeResult (omitted if none)
+info (forwarding)    "forwarding_checks": [ForwardCheck] (running servers, Linux only; omitted
+                      otherwise)
+upgrade              {"accepted": bool (false for --dry-run), "dry_run": bool, "offline": bool
+                      (the service was not running: file replaced only), "os": "linux/amd64",
+                      "exe", "backup", "new_file", "old_version", "new_version",
+                      "instances": [{"id", "name", "interface"}] (running, handed over),
+                      "steps": [string], "notes": [string] (omitted if none)}
+upgrade --wait       {"plan": as upgrade, "result": UpgradeResult or null (no result in time)}
 ```
 
 Example: wait in a script until a client is in sync.
@@ -1232,7 +1474,7 @@ until advanced-wg instance status c1 --json | jq -e '.status.in_sync' >/dev/null
 
 ---
 
-## 11. network.yaml reference
+## 12. network.yaml reference
 
 A file has up to five top-level keys: `settings`, `servers`, `clients`, `nodes`, `inbounds`. Fields marked "secret" are only written by `export --include-secrets`. See [Tutorial E](#7-tutorial-e---declarative-configuration-with-apply-and-export) for the semantics.
 
@@ -1294,16 +1536,18 @@ A file has up to five top-level keys: `settings`, `servers`, `clients`, `nodes`,
 | Field | Meaning |
 |---|---|
 | `name` | node name (the match key; overrides the name in a link) |
-| `link` | share link (`vless://`, `vmess://`, `trojan://`, `ss://`, `socks://`, `http://`) |
+| `link` | share link (`vless://`, `vmess://`, `trojan://`, `ss://`, `socks://`, `http://`, `https://` = HTTP proxy over TLS) |
 | `protocol` | `vless`, `vmess`, `trojan`, `shadowsocks`, `socks` or `http` |
 | `address`, `port` | node address and port |
 | `uuid`, `password` | secret: credentials |
 | `username`, `method`, `alter_id`, `flow` | protocol parameters |
 | `network` | `tcp`, `ws`, `grpc`, `httpupgrade` or `xhttp` |
+| `header_type` | `tcp` only: `none` (or empty) or `http` (HTTP header obfuscation; the requests carry `host` and `path`, both comma-separated lists). Imported from VMess `type` and VLESS/Trojan `headerType` |
 | `security` | `none`, `tls` or `reality` |
-| `sni`, `alpn`, `fingerprint`, `allow_insecure` | TLS parameters |
+| `sni`, `alpn`, `fingerprint`, `pin_cert_sha256` | TLS parameters (`pin_cert_sha256`: SHA-256 of the server certificate, pins a self-signed certificate) |
+| `allow_insecure` | refused when `true`: Xray removed allowInsecure, use `pin_cert_sha256`. `false` clears it on a node saved by an older version; `export` never writes it. A share link (`link:`) asking for it is applied without it and with a warning |
 | `public_key`, `short_id`, `spider_x` | REALITY parameters |
-| `path`, `host` | transport path and host header |
+| `path`, `host` | transport path and host header (also the request of a `tcp` HTTP header) |
 
 ### inbounds
 
@@ -1382,7 +1626,7 @@ inbounds:
 
 ---
 
-## 12. Internals: hot updates, process supervision, security
+## 13. Internals: hot updates, process supervision, security
 
 ### Hot updates and consistency
 
@@ -1409,7 +1653,7 @@ inbounds:
 
 - xray child processes die with the service: on Windows they are in a Job object with `KILL_ON_JOB_CLOSE`, on Linux they get `Pdeathsig` = SIGKILL.
 - On every OS (and as the only mechanism on macOS) PID files in `<data dir>/run` are used to kill leftover processes after a crash. A process is only killed after its executable, command line and start time have been verified.
-- At service start, leftover WireGuard interfaces of instances that are not running are brought down; then the instances marked auto-start are started (`instance enable|disable` controls this).
+- At service start, leftover WireGuard interfaces of instances that are not running are brought down; then the instances marked auto-start are started (`instance enable|disable` controls this). During `advanced-wg upgrade`, a fresh handoff marker (`<data dir>/run/upgrade.json`, at most 2 minutes old) makes the new service take the listed interfaces over instead; see [Upgrading](#10-upgrading).
 - A crashed xray process is restarted automatically.
 
 ### Security model
@@ -1420,12 +1664,13 @@ inbounds:
 - Each client gets its own WireGuard preshared key. Removing a client on the server takes effect immediately.
 - `state.json` (which contains private keys) and all generated configs are written with mode 0600. The system data directory is 0700 root (Linux/macOS) or limited to SYSTEM and Administrators by ACL (Windows).
 - The local control API accepts only root / Administrators by default (or one group chosen at install on Linux/macOS); see [Control endpoint and permissions](#control-endpoint-and-permissions). Command-line JSON output never contains private keys or client tokens.
+- `advanced-wg upgrade` makes the service run a new binary as root / LocalSystem, so the service accepts it only from root or an elevated Administrator / SYSTEM, checked on the connection itself (also when `install --group` opened the endpoint to a group). On Linux/macOS the new file must be owned by root and not writable by group or others (checked on the original file, which is copied from the same open handle), and the directory of the binary that is replaced must not be writable by other users. The file is executed directly, never through a shell; see [Who may upgrade](#who-may-upgrade).
 - Xray without an encrypting layer (automatic inbound with `none`, or a library inbound with VLESS / Trojan and `none`) is refused for public server addresses; see [Xray without a security layer](#xray-without-a-security-layer). Shadowsocks 2022 and VMess encrypt by themselves.
 - A server inbound with TLS uses a certificate checked against the client's trusted roots, or pinned by SHA-256 (`pin_cert`) for self-signed certificates; there is no option to skip the check. Every library inbound carries WireGuard's UDP over TCP and, like the automatic inbound, can only reach the server's own WireGuard port.
 
 ---
 
-## 13. Troubleshooting
+## 14. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
@@ -1437,21 +1682,34 @@ inbounds:
 | `certificate fingerprint mismatch! expected ..., got ...`, exit code **4** | The server certificate differs from the pinned one: the server instance was re-created, or something is intercepting the connection. If the server really changed, get a fresh join URL and re-create the client (or set `--fingerprint`). Exit code 4 is also returned for a wrong or regenerated token, and after 5 failed attempts the source IP is blocked for 5 minutes. |
 | Conflict, exit code **8** (`an instance named "s1" already exists`, `service port 7600 (TCP) is already used by instance "s1"`, `interface name awg0 is already used by another instance`) | Choose another name, port or interface, or use `--if-not-exists` in scripts. Also check that no other program uses the port. |
 | Exit code **5** | Network unreachable: the server's service port (or a node) cannot be reached. Check the address, the firewall and cloud security groups. |
+| `node "NAME": Xray removed allowInsecure ...` (starting a client, `node add/set`, `apply`), or xray's own `The feature "allowInsecure" has been removed and migrated to "pinnedPeerCertSha256" ...` | Current Xray releases no longer accept allowInsecure (skipping the server certificate check). Advanced-WG never writes it any more; a node saved with it by an older version is listed when the service starts, flagged by `node show` / `node list` and the TUI, and a client whose chain uses it does not start. Pin the server certificate instead: get its SHA-256 with `openssl s_client -connect HOST:PORT -servername SNI </dev/null 2>/dev/null \| openssl x509 -noout -fingerprint -sha256`, then `advanced-wg node set NODE --allow-insecure=false --pin-cert-sha256 <SHA-256>` (TUI: `e` on the node, "Pinned cert SHA-256"; saving the form removes allowInsecure). With a certificate from a public CA nothing is needed: just clear the flag. |
 | `cannot fetch the config through the relay chain (this host -> hop1 [...] -> server HOST:7600): cannot reach server: Post "https://HOST:7600/v1/register": EOF ...`, exit code **5** | The client has a relay chain, so the fetch went through it, and a hop failed: the server never saw the connection (a capture on the server or on port 7600 locally shows nothing). The message says whether the first hop accepts TCP connections. Check each node with `advanced-wg node test NODE`, fix or replace it (`node set`), or fetch without the chain: `advanced-wg client set NAME --chain ""` (TUI: `e`, untick every relay node), then `client fetch NAME`. The temporary xray's own log lines (prefixed `[relay-chain xray]`, at least at info level) are in `advanced-wg logs NAME` and in the service log. Older versions only printed `cannot reach server: ... EOF` here. |
 | The relay chain does not clear: after unticking every node in the TUI and saving, the chain is still there | Fixed in 0.4.0. In earlier versions, the TUI talking to the service sent an empty chain as "unchanged". Workaround on old versions: `advanced-wg client set NAME --chain ""`. |
 | Client is running but no handshake (`server peers` shows no HANDSHAKE, ping fails) | Direct mode: is the WireGuard UDP port open on the server and not blocked on the path? Try Xray mode. Xray mode: is the Xray TCP port open, is xray running on both sides (`instance status`: `Xray running`), does the REALITY target work from the server? Check `advanced-wg logs <name>` on both sides (raise the detail with `settings set --xray-log-level info`). Was the client removed on the server? Then fetch again. |
+| Clients can ping each other, but TCP/SSH between clients times out (the server itself can SSH to every client) | The server's firewall drops forwarded traffic that enters and leaves on the WireGuard interface, but lets ping through. Typical with ufw: its default `deny (routed)` sets the iptables `FORWARD` policy to `DROP`, and ufw's `before.rules` accept forwarded ICMP echo-request (`sudo iptables -L FORWARD -v -n` shows `Chain FORWARD (policy DROP ...)`). Checking `net.ipv4.ip_forward` alone does not show this. On Linux the service detects it when the server starts: a line `warning: Traffic between clients on awg0 is dropped by the firewall ...` in `advanced-wg logs NAME` and in the service log, with the fix command; the same appears in `advanced-wg info`, `server show NAME` (`Forwarding check:`) and on the TUI server page (`f` checks again). Fix with ufw: `sudo ufw route allow in on awg0 out on awg0`. Plain iptables: `sudo iptables -I FORWARD -i awg0 -o awg0 -j ACCEPT` (not persistent: `sudo netfilter-persistent save`); on a Docker host use the `DOCKER-USER` chain instead of `FORWARD`. nftables: add `iifname "awg0" oifname "awg0" accept` to the forward chain. If IP forwarding is off as well: `sudo sysctl -w net.ipv4.ip_forward=1` and `echo net.ipv4.ip_forward=1 \| sudo tee -a /etc/sysctl.d/99-advanced-wg.conf`. |
 | `the server's Xray has no security layer (none), and Xray only allows plain VLESS to private/LAN addresses, but <host> is public ...` | Enable REALITY on the server: `advanced-wg server set <name> --xray-security reality`, then `client fetch` on the client; or use a LAN address. |
 | `the change was saved, but applying it failed: ...` / `... did not apply it within 60s`, exit code 1 | The configuration is saved, but the running instance could not apply it. See `instance status <name>` (`last_error`) and `logs <name>`; `instance restart <name>` often resolves it. |
 | `cannot start xray: TLS certificate file ... cannot be read: ...` | The server uses a library inbound with TLS and the certificate or key file is missing or unreadable for the service (root / SYSTEM). Fix the path (`inbound set NAME --cert-file ...`, then copy it again with `server set NAME --inbound NAME`) or the file permissions, then `instance restart NAME`. |
 | Clients stopped connecting after the server's inbound, Xray port or certificate changed | Clients do not notice server-side changes: run `advanced-wg client fetch NAME` (TUI: `f`) on every client. Clients older than 0.4 cannot use library inbounds other than VLESS over raw TCP: upgrade them. |
 | `the server's Xray inbound is Trojan without a security layer (none) ...` | Give the server an inbound with TLS (`server set NAME --inbound PROFILE`), then `client fetch`; or use a LAN address. |
 | Behind a CDN: the TLS handshake fails or the connection is closed | Check that the CDN connects to the origin with TLS ("full" mode), forwards WebSocket (or XHTTP), uses the server's Xray port, and that `pin_cert` is off. `inbound show` should list the CDN domain as Host and connect address. |
+| `upgrade`: `this needs root / an elevated Administrator (caller: uid 1000, pid ...)`, exit code **7** | Only root or an elevated Administrator / SYSTEM may upgrade, also for `--dry-run` and also for members of the `install --group` group. Use `sudo`, or an elevated terminal on Windows. See [Who may upgrade](#who-may-upgrade). |
+| `upgrade`: `the new binary must be owned by root (it is owned by uid 1000) ...` or `the new binary must not be writable by group or others (mode ...)`, exit code **7** | Linux/macOS: the original file is checked, also in offline mode. A file downloaded as a normal user must be given to root first: `sudo chown root: FILE`, `sudo chmod go-w FILE`. |
+| `upgrade`: `the directory of the installed binary, DIR (owner uid ..., mode ...), can be written by other users ...`, exit code **7** | Linux/macOS: another user could swap the binary during the upgrade, so it is refused (for example a Homebrew-owned `/usr/local/bin` on an Intel Mac). Make the directory root-owned and not group/world-writable if nothing else depends on it, or replace the binary by hand (`service stop`, copy, `service start`). |
+| `upgrade`: `the new binary is for linux/arm64, but this system is linux/amd64`, `the new file does not run as an advanced-wg binary on this system ...`, `the new binary (X) is older than the running version (Y); add --force to downgrade`, `the new binary has the same version ...`, exit code **2** | Download the build for this OS and architecture (`advanced-wg version --json` shows `os` and `arch`). For an intended downgrade or a re-install of the same version, add `--force`. `... is the installed binary itself; give the path of the new binary` (or, offline, `... is the binary that would be replaced ...`): give the path of the new file, not of the installed one. |
+| `upgrade`: `upgrade replaces the installed binary and restarts the service: add --yes to confirm ...`, exit code **2** | Standard input is not a terminal (a script, `ssh host 'cmd'`) or `--json` was given: check with `--dry-run`, then add `--yes`. |
+| `upgrade`: `this service process is not the one the service manager runs (...)`, `systemd-run was not found ...` or (Windows) `the service runs inside a job object that kills all its processes ...`, exit code **2** | The helper could not restart the service: it was started by hand in the foreground, Linux runs without systemd, or the Windows service runs in a job object that would end the helper. Stop the service (`advanced-wg service stop`, your init system, or Ctrl+C for a service in the foreground), run `advanced-wg upgrade NEW_BINARY` again ([offline mode](#when-the-service-is-not-running); without an installed service it replaces the program you run, so use the installed `advanced-wg`), then start the service. |
+| `upgrade`: `the running service is too old for a seamless upgrade (it has no upgrade route) ...` (exit code **1**), or `unknown command "upgrade"` (exit code **2**) | The running service, or the installed binary you ran, does not have the upgrade command yet. Follow the three steps the message prints (`service stop`, `upgrade NEW_BINARY --yes`, `service start`, run with the new binary), see [Upgrading from a version without the upgrade command](#upgrading-from-a-version-without-the-upgrade-command). |
+| `upgrade` (service not running): `the service is installed, but the binary it runs cannot be determined (...)`, exit code **1** | The systemd unit, launchd plist or Windows service configuration could not be read or names no program. Replace the binary by hand, or reinstall with `install`. |
+| `upgrade`: `an upgrade to X is already in progress (started ...)`, exit code **8** | Wait until it has finished; `advanced-wg info` shows the result. A marker left by an interrupted upgrade is removed at the next service start once it is older than 2 minutes, and blocks for at most 10 minutes. |
+| `Last upgrade: upgrade X -> Y failed: the service was stopped or restarted by someone else before the upgrade restart ...` | The service was stopped or restarted (by an administrator, or the service manager) after the upgrade was accepted and before the helper restarted it, so the helper did nothing. The new binary is installed and runs from the next start, but it was not checked: check `advanced-wg info` and the instances after starting the service. |
+| `Last upgrade: upgrade X -> Y failed and was rolled back: <reason>` in `info` / `service status`, or `upgrade --wait` ends with exit code **1** | The new version did not pass the [health check](#health-check-and-automatic-rollback); the old version runs again and has taken the interfaces over. The reason is in that line; the details are in `<data dir>/upgrade.log` (Linux also `journalctl -u 'advanced-wg-upgrade-*'`) and in the service log, which also holds the new version's own start errors. For `instances not healthy: NAME: ...` see `advanced-wg logs NAME`. A stop of the service during the health check also leads to a rollback. If the line adds `rollback problem: ...`, the old version could not be restored or started: [roll back by hand](#manual-rollback). `no upgrade result within 3m0s` means the result did not arrive in time: check `advanced-wg info` and `upgrade.log` later. |
 | `sudo: advanced-wg: command not found` | `/usr/local/bin` is not in sudo's `secure_path`: use `/usr/local/bin/advanced-wg` or install with `--group`. |
 | Windows: `advanced-wg` not found right after install | Open a new terminal; the PATH change only applies to new processes. |
 
 ---
 
-## 14. Verifying a new installation
+## 15. Verifying a new installation
 
 A checklist for administrators testing a new build on real machines. Machine A is the server, machine B the client; run everything as Administrator / root.
 
@@ -1474,6 +1732,14 @@ A checklist for administrators testing a new build on real machines. Machine A i
     - Linux: `sudo kill -9 $(systemctl show -p MainPID --value advanced-wg)`. xray exits with it (Pdeathsig); systemd restarts the service after 3 s.
     - macOS: `sudo kill -9 <pid>` (PID from `sudo launchctl print system/com.alanwine.advanced-wg`). launchd restarts the service; leftover xray processes are cleaned up from the PID files when it starts.
     - Then: `advanced-wg service status` shows it running again, `advanced-wg instance list` shows `s1` / `c1` running (they are auto-start), and the tunnel works.
-13. **Uninstall.** `advanced-wg uninstall` (keeps the data) or `advanced-wg uninstall --purge --yes` (deletes the data directory and all keys). Check that the service and the binary are gone (Windows: also the PATH entry).
+13. **Seamless upgrade.** You need a second build; a copy of the same build works too, with `--force` (same version). On Linux/macOS it must belong to root: `sudo chown root: ./advanced-wg-new && sudo chmod 755 ./advanced-wg-new`. If the installed build has no `upgrade` command yet, first do the [first upgrade](#upgrading-from-a-version-without-the-upgrade-command) (`service stop`, `./advanced-wg-new upgrade ./advanced-wg-new --yes`, `service start`) and check that `advanced-wg info` shows the new version. Do it on A first, then on B (the same steps with the roles swapped: SSH from A to B's VPN address). Keep a second way in to the machine that does not use the tunnel (the provider's console, or SSH to the public address).
+    - **Traffic.** On B, keep `ping 10.66.0.1` (Windows: `ping -t 10.66.0.1`) running. From B, open two SSH sessions to A **through the tunnel** (`ssh admin@10.66.0.1`); in the second one run `while true; do date +%T.%N; sleep 0.2; done` (Windows PowerShell: `while ($true) { Get-Date -Format HH:mm:ss.fff; Start-Sleep -Milliseconds 200 }`).
+    - **Plan.** In the first SSH session: `advanced-wg upgrade ./advanced-wg-new --dry-run`. The plan lists `s1 (awg0)` among the running instances and the platform's helper and restart steps.
+    - **Upgrade.** `advanced-wg upgrade ./advanced-wg-new --yes --wait` (add `--force` for the same version). Expect: it ends with `upgrade <old> -> <new> succeeded`; both SSH sessions are still open; the timestamp loop never stopped (largest gap between two lines: well under a second with Xray, none for a direct tunnel); ping loses at most one or two replies.
+    - **Result.** `advanced-wg info` shows the new version and `Last upgrade: ... succeeded`. The service log contains `upgrade handoff: kept WireGuard interface awg0 up` and `upgrade ... succeeded`; `advanced-wg logs s1` contains `took over WireGuard interface awg0 ... (configuration unchanged)`; `<data dir>/upgrade.log` shows the helper's steps (Linux also `journalctl -u 'advanced-wg-upgrade-*'`). `wg show` (Windows: `Get-Service 'WireGuardTunnel$awg0'` is still Running, it was not reinstalled) shows a recent handshake.
+    - **Backup.** Linux/macOS: `/usr/local/bin/advanced-wg.old` exists (the previous version). Windows: `advanced-wg.exe.old` is gone. `<data dir>/run/upgrade.json` is gone.
+    - **Permissions.** As a member of the `install --group` group without sudo (Linux/macOS), `advanced-wg upgrade ./advanced-wg-new --dry-run` fails with exit code 7; on Windows the same from a terminal that is not elevated. Linux/macOS: a new file owned by a normal user (`sudo chown 1000 ./copy`) is refused with exit code 7.
+    - **Rollback (optional).** With a test build that cannot become healthy (for example one whose service exits right after starting, while `version --json` still works), `advanced-wg upgrade ./broken --yes --wait` ends after about 30 s with exit code 1; `advanced-wg info` shows the old version and `failed and was rolled back: <reason>`; the tunnels still work; `upgrade.log` and the service log explain the reason. Without such a build: start an upgrade with `--yes` (no `--wait`) and, a few seconds later - once `upgrade.log` says `service restarted; checking its health` - stop the service from a second session (`advanced-wg service stop`); that counts as a failure and is rolled back and restarted. (A stop before the helper's restart makes the helper do nothing instead: `failed: the service was stopped or restarted by someone else ...`.)
+14. **Uninstall.** `advanced-wg uninstall` (keeps the data) or `advanced-wg uninstall --purge --yes` (deletes the data directory and all keys). Check that the service and the binary are gone (Windows: also the PATH entry).
 
 Please report results, especially for Linux and macOS, which are not yet verified on real systems (see [Testing status](../README.md#testing-status)).

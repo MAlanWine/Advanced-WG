@@ -184,3 +184,43 @@ func TestRotatingFileTruncates(t *testing.T) {
 		t.Fatalf("after reopen len = %d, want 41", len(b))
 	}
 }
+
+// TestStartupNoticeLegacyInsecureNodes: nodes saved by an older version with
+// allowInsecure (removed by Xray) are listed once when the service starts.
+func TestStartupNoticeLegacyInsecureNodes(t *testing.T) {
+	dir := t.TempDir()
+	st, err := config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Update(func(d *config.Data) error {
+		d.Nodes = append(d.Nodes,
+			&config.Node{ID: "a1", Name: "old-tls", Protocol: "trojan", Address: "t.example.com", Port: 443, Password: "p",
+				Network: "tcp", Security: "tls", AllowInsecure: true},
+			&config.Node{ID: "a2", Name: "fine", Protocol: "socks", Address: "127.0.0.1", Port: 1080})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	o := testOptions(t, dir)
+	logs := &syncBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, o, core.Options{WG: core.NewFakeWG().Factory()}, logs, func() { close(ready) })
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("service exited early: %v\n%s", err, logs)
+	case <-time.After(30 * time.Second):
+		t.Fatalf("service not ready\n%s", logs)
+	}
+	cancel()
+	<-done
+	s := logs.String()
+	if strings.Count(s, "allowInsecure") != 1 || !strings.Contains(s, "old-tls") || strings.Contains(s, "fine,") {
+		t.Fatalf("startup notice missing or wrong:\n%s", s)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"advancedwg/internal/ctl"
@@ -163,6 +164,22 @@ func (f *flags) optS(name string) *string {
 	}
 	v := strings.TrimSpace(*f.strs[name])
 	return &v
+}
+
+// optPath is optS for a file path: a relative path is made absolute against
+// the current directory here, because the service (or a later run from
+// another directory) would otherwise resolve it against its own working
+// directory. An empty value stays empty.
+func (f *flags) optPath(name string) (*string, error) {
+	p := f.optS(name)
+	if p == nil || *p == "" || filepath.IsAbs(*p) {
+		return p, nil
+	}
+	abs, err := filepath.Abs(*p)
+	if err != nil {
+		return nil, ctl.Wrap(ctl.CodeUsage, err)
+	}
+	return &abs, nil
 }
 
 // optI returns the value of an int flag if it was given, else nil.

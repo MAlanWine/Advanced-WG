@@ -327,6 +327,23 @@ func NodeOutbound(n *config.Node, tag string) (obj, error) {
 	ss := obj{"network": network}
 	switch network {
 	case "tcp":
+		switch n.HeaderType {
+		case "", "none":
+		case "http":
+			// HTTP header obfuscation: requests carry the node's Host and path
+			// (both comma-separated lists, as in share links)
+			paths := splitList(n.Path)
+			if len(paths) == 0 {
+				paths = []string{"/"}
+			}
+			req := obj{"path": paths}
+			if hosts := splitList(n.Host); len(hosts) > 0 {
+				req["headers"] = obj{"Host": hosts}
+			}
+			ss["tcpSettings"] = obj{"header": obj{"type": "http", "request": req}}
+		default:
+			return nil, fmt.Errorf(i18n.T("unsupported TCP header type %q (use none or http)", "不支持的 TCP 伪装类型 %q（可用 none 或 http）"), n.HeaderType)
+		}
 	case "ws":
 		ss["wsSettings"] = withHost(obj{"path": orDefault(n.Path, "/")}, n.Host)
 	case "httpupgrade":
@@ -352,8 +369,18 @@ func NodeOutbound(n *config.Node, tag string) (obj, error) {
 		if n.ALPN != "" {
 			ts["alpn"] = splitList(n.ALPN)
 		}
+		// allowInsecure is never written: Xray removed it (a config with it
+		// does not load). A node still carrying it (state from an older
+		// version) is refused with an explanation instead.
 		if n.AllowInsecure {
-			ts["allowInsecure"] = true
+			return nil, AllowInsecureError(n)
+		}
+		if n.PinCertSHA256 != "" {
+			pin, err := NormalizeCertPin(n.PinCertSHA256)
+			if err != nil {
+				return nil, err
+			}
+			ts["pinnedPeerCertSha256"] = pin
 		}
 		ss["security"] = "tls"
 		ss["tlsSettings"] = ts

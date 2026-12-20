@@ -17,11 +17,12 @@
 7. [教程 E - 用 apply 和 export 做声明式配置](#7-教程-e---用-apply-和-export-做声明式配置)
 8. [使用终端界面](#8-使用终端界面)
 9. [日常运维](#9-日常运维)
-10. [命令行参考](#10-命令行参考)
-11. [network.yaml 参考](#11-networkyaml-参考)
-12. [内部机制](#12-内部机制)
-13. [故障排查](#13-故障排查)
-14. [新安装的验证清单](#14-新安装的验证清单)
+10. [升级](#10-升级)
+11. [命令行参考](#11-命令行参考)
+12. [network.yaml 参考](#12-networkyaml-参考)
+13. [内部机制](#13-内部机制)
+14. [故障排查](#14-故障排查)
+15. [新安装的验证清单](#15-新安装的验证清单)
 
 约定：文中命令以 Linux/macOS 加 `sudo` 的写法给出；在 Windows 上，请在**已提升权限**的终端（“以管理员身份运行”）中执行同样的命令，去掉 `sudo` 即可。`vpn.example.com`、`203.0.113.x` 以及文中出现的令牌和密钥都只是示例。
 
@@ -147,7 +148,7 @@ WireGuard 控制方式:  wgctrl
 运行中的实例:        2
 ```
 
-（示意输出；缺少的工具会在该行显示「未找到 - 原因」，见[故障排查](#13-故障排查)。）
+（示意输出；缺少的工具会在该行显示「未找到 - 原因」，见[故障排查](#14-故障排查)。）
 
 ### Windows
 
@@ -288,7 +289,7 @@ advanced-wg service [--group 组名]        # 在前台运行服务（即服务�
 
 ### 升级与迁移旧数据
 
-- **升级：** 用新版本程序再执行一次 `install`，会原地更新程序和服务定义，数据目录保持不变。
+- **升级：** 使用 `advanced-wg upgrade 新程序`（见[升级](#10-升级)）：替换程序并重启服务，期间 WireGuard 接口保持运行。用新版本程序再执行一次 `install` 也可以——它会原地更新程序和服务定义，数据目录保持不变——但它按普通方式重启服务，隧道会中断几秒；而且它会按自己的参数重写服务定义，所以要重复 `--data`、`--group` 和 `--lang`。从没有 `upgrade` 命令的版本第一次升级，见[从没有 upgrade 命令的版本升级](#从没有-upgrade-命令的版本升级)。
 - **0.3 之前版本的数据：** 旧版本把数据放在用户配置目录（`~/.config/advanced-wg`、`~/Library/Application Support/advanced-wg`、`%AppData%\advanced-wg`）。install（以及服务未运行时执行的命令）发现这类数据时会打印提示。用 `advanced-wg install --import-from 目录` 迁移：它会复制 `state.json`，目标中已有的 `state.json` 绝不会被覆盖。
 
 ### 卸载
@@ -495,7 +496,7 @@ Xray 不允许向公网地址发起无加密层（security `none`）的 VLESS �
 
 要去掉代理链，执行 `client set 名称 --chain ""`，或在 TUI 中按 `e` 取消所有中转节点的勾选；运行中的客户端会随即改为直连服务端，无需重启。从节点库删除节点时，也会把它从所有用到它的代理链中移除。
 
-设置了代理链之后，**获取配置也会经过代理链**（获取时会临时启动一个 xray）。如果某个中转节点不通，即使服务端正常，获取配置也会失败，而且服务端完全收不到流量。此时的报错会列出代理链、检测第一跳，并提示 `node test` 和 `client set 名称 --chain ""`，详见[故障排查](#13-故障排查)。
+设置了代理链之后，**获取配置也会经过代理链**（获取时会临时启动一个 xray）。如果某个中转节点不通，即使服务端正常，获取配置也会失败，而且服务端完全收不到流量。此时的报错会列出代理链、检测第一跳，并提示 `node test` 和 `client set 名称 --chain ""`，详见[故障排查](#14-故障排查)。
 
 ### 第 1 步：添加节点
 
@@ -516,7 +517,7 @@ hop1  vless     203.0.113.10:443   tcp      reality   90e38201e51f
 hop2  socks     203.0.113.20:1080  -        -         49cc8a77c584
 ```
 
-支持的协议：vless、vmess、trojan、shadowsocks（`ss://`）、socks、http。`node show` 不显示凭据；`node link` 输出包含凭据的完整分享链接；`node test` 测量 TCP 连接延迟（节点不可达时退出码为 5）。订阅由执行命令的进程下载，而不是由服务下载。
+支持的协议：vless、vmess、trojan、shadowsocks（`ss://`）、socks、http（`https://` 表示经 TLS 连接的 HTTP 代理）。要求跳过证书验证的链接（`allowInsecure=1`、`skip-cert-verify`）会按开启证书验证导入并给出警告，因为 Xray 已移除 allowInsecure；自签名证书请改用 `node set 节点 --pin-cert-sha256 SHA256` 固定。`node show` 不显示凭据；`node link` 输出包含凭据的完整分享链接；`node test` 测量 TCP 连接延迟（节点不可达时退出码为 5）。订阅由执行命令的进程下载，而不是由服务下载。
 
 ### 第 2 步：设为客户端的代理链
 
@@ -763,6 +764,8 @@ Planned changes (dry run, nothing was changed):
 - 未知字段会连同行号一起报错；每个文件只允许一个 YAML 文档。
 - 客户端的 `join` 接入串会填入 `server`、`api_port`、`token` 和 `fingerprint`；显式写出的字段优先于接入串。
 - 客户端令牌可以直接写（`token`），从文件读取（`token_file`，路径相对于 YAML 文件），或从环境变量读取（`token_env`），三者只能选一。`token_file` / `token_env` 由命令行在把文件发送给服务之前解析。
+- 相对文件路径（`settings` 中的路径、服务端入站及 `xray.inbound_copy` 的 `cert_file` / `key_file`）与 `token_file` 一样相对于 YAML 文件。（命令行中的相对路径，如 `settings set --xray-path`、`inbound add --cert-file`，相对于当前目录；两者都按绝对路径保存。）
+- 对节点和服务端入站，`export` 会写出适用于其协议、传输和安全层的每个字段，即使为空或为零（例如 `sni: ""`、VMess 的 `alter_id: 0`、`connect_port: 0` 表示服务端端口、`pin_cert: false`），以及客户端的 `chain`（`[]` 表示无代理链）；不适用的字段不写出。因此应用导出文件会完整恢复这些条目，包括之后被改动的值。有两个有意的例外：客户端为空的 `fingerprint`（写出会丢掉客户端之后固定的证书指纹）和 `settings` 中为空的路径（导出文件迁移到其它机器时不应重置那台机器自己的路径）。其它情况下缺省字段保持不变；要清空某个字段请写 `字段: ""`。
 - 节点可以写成分享链接（`link`；条目名称会覆盖链接中的名称，旁边显式写出的字段会覆盖链接中的值），也可以逐项写字段。客户端的代理链按名称引用节点。
 - 服务端的 `xray.inbound: 名称` 在每次 apply 时都会重新复制该条目；`export` 把服务端的副本以 `xray.inbound_copy` 的形式内联写出（见 [servers](#servers)）。
 - `-f -` 表示从标准输入读取文件。
@@ -902,7 +905,7 @@ sudo advanced-wg instance disable c1     # 不随服务启动
 
 ### 服务重启与崩溃
 
-- 服务启动时，会先关闭未运行实例遗留下来的 WireGuard 接口，再启动标记为自动启动的实例。
+- 服务启动时，会先关闭未运行实例遗留下来的 WireGuard 接口，再启动标记为自动启动的实例。唯一的例外是 `advanced-wg upgrade` 期间的重启：这时新服务会接管这些接口（见[升级](#10-升级)）。
 - xray 子进程随服务一起退出：Windows 上它们位于设置了 `KILL_ON_JOB_CLOSE` 的 Job 对象中，Linux 上设置了 `Pdeathsig` = SIGKILL。macOS 上（以及作为所有系统上的第二道保障）会用 `<数据目录>/run` 中的 PID 文件清理崩溃后残留的进程；只有在核对了可执行文件、命令行和启动时间之后，才会结束对应进程。
 - xray 进程意外退出会自动重启。
 - 服务本身崩溃后由服务管理器拉起：systemd 的 `Restart=on-failure`、launchd 的 `KeepAlive`、Windows 的恢复操作（5 秒 / 10 秒 / 30 秒）。
@@ -915,31 +918,225 @@ sudo advanced-wg instance disable c1     # 不随服务启动
 | `state.lock` | 跨进程文件锁 |
 | `wg/<接口名>.conf` | 生成的 WireGuard 配置（权限 0600） |
 | `xray/` | 生成的 xray 配置（使用前先用 `xray run -test` 校验） |
-| `run/` | PID 文件和运行锁（同一时间只有一个进程运行实例） |
+| `run/` | PID 文件和运行锁（同一时间只有一个进程运行实例）；`upgrade.json`（升级交接标记，只在升级进行中存在）和 `upgrade-result.json`（上次升级的结果） |
 | `bin/` | 可选：存放 xray 程序的位置（会被自动查找） |
 | `service.log` | 仅 Windows：服务日志 |
+| `upgrade.log` | 升级辅助进程的日志（见[查看结果](#查看结果)） |
 
 所有配置文件都由程序生成和维护，请勿手动修改（会被覆盖）。
 
 ### 说明与限制
 
 - 服务模式下，实例的运行与 TUI 和命令行无关，退出 TUI 不会停止任何实例；嵌入模式下，退出 TUI 即停止所有实例。
-- 服务端默认不开启 IP 转发，客户端之间互访需自行开启（Linux：`net.ipv4.ip_forward=1`）。
+- 服务端默认不开启 IP 转发，客户端之间互访需自行开启（Linux：`net.ipv4.ip_forward=1`）。在 Linux 上，服务端每次启动时服务都会（只读地）检查：IP 转发是否关闭，以及防火墙（ufw、iptables、Docker、nftables）是否丢弃服务端接口上客户端之间的转发流量。发现的问题以 `警告:` 行出现在 `advanced-wg logs 名称` 和服务日志中，也显示在 `advanced-wg info`、`server show 名称`（`转发检查：` 一行）和 TUI 的服务端页面（按 `f` 重新检查）。典型情况——客户端之间能 ping 通、SSH 却不通——见[故障排查](#14-故障排查)。
 - 仅支持 IPv4 VPN 网段。
 - 服务未运行时，配置类命令会直接修改数据目录，而该目录只有 root / 管理员可写，因此请以相同权限执行这些命令。
 - macOS 上 `wg-quick` 使用 `utunN` 接口，`awg0` 对应的真实接口名记录在 `/var/run/wireguard/awg0.name` 中。
 
 ---
 
-## 10. 命令行参考
+## 10. 升级
+
+`advanced-wg upgrade 新程序` 替换已安装的程序并重启服务，**隧道不中断**：WireGuard 接口保持运行，只重启控制面和 xray。它适用于通过 SSH 管理的机器的日常更新——包括 SSH 本身就经过这条隧道的情况。
+
+```sh
+sudo chown root: ./advanced-wg-new && sudo chmod 755 ./advanced-wg-new   # Linux/macOS：新文件的属主必须是 root
+sudo advanced-wg upgrade ./advanced-wg-new --dry-run       # 检查新程序并打印计划，不做任何修改
+sudo advanced-wg upgrade ./advanced-wg-new                 # 打印计划，询问 y/N，然后开始升级
+sudo advanced-wg upgrade ./advanced-wg-new --yes --wait    # 不询问，并等待结果
+sudo advanced-wg info                                      # 版本号以及 "Last upgrade: ... succeeded"
+```
+
+Windows 上在已提升权限的终端中执行 `advanced-wg upgrade C:\Users\me\Downloads\advanced-wg.exe`。
+
+本章引用的输出和日志以英文为例；中文界面下显示对应的中文。
+
+### 升级过程
+
+升级由服务和一个辅助进程完成。命令行只发送请求（控制端点上的 `POST /v1/upgrade`），服务受理后立即返回。
+
+1. **交付文件。** 命令会拒绝服务自身正在运行的程序（退出码 2），检查原始文件（见[谁可以升级](#谁可以升级)），再从同一个打开的文件把它复制到服务的私有目录 `<数据目录>/run/incoming-<12 位十六进制>/`，并发送这个路径：服务未必能看到原始文件（systemd 的 `PrivateTmp` 会隐藏 `/tmp`；macOS 的隐私保护会对守护进程隐藏 `~/Downloads` 等目录）。请求结束后副本立即删除；残留的副本在服务下次启动时清理。
+2. **检查。** 服务检查已安装程序所在的目录，把文件复制到该目录（`.advanced-wg.upgrade-<12 位十六进制>`，Windows 上另加 `.exe`；位于同一文件系统），并直接运行 `<副本> version --json`，绝不经过 shell。版本号必须能解析，操作系统和架构必须与当前一致，新程序必须支持升级交接（其 `version --json` 中有 `"handoff": 1`），并且必须比当前版本新（相同版本或降级需加 `--force`）。
+3. **替换。** 检查过的副本以原子方式替换已安装的程序；旧程序保留为 `<程序>.old`（见[各平台的实现](#各平台的实现)）。
+4. **交接标记。** 服务写入 `<数据目录>/run/upgrade.json`：新旧版本、备份路径、服务进程的身份（一个随机的启动 ID，与 PID 不同，它不会被重复使用）以及运行中的实例，并且已包含每个接口 WireGuard 配置的哈希、代数以及是否已同步。由于标记此时就已完整，即使旧服务是被强制结束而不是正常停止，接管也同样不中断隧道。
+5. **辅助进程。** 服务以脱离自身的方式启动 `advanced-wg upgrade-helper`（**新**程序的隐藏命令），使辅助进程在服务停止后继续存在。辅助进程通过服务管理器重启服务。如果在辅助进程之前有人停止或重启了服务，辅助进程不做任何操作（见[健康检查与自动回滚](#健康检查与自动回滚)）。
+6. **旧服务只停止控制面。** 由于标记中写的是这个进程，旧服务会停止控制端点、服务端的配置下发服务和 xray，但保留 WireGuard 接口。最近一次变更已应用失败（未同步）的实例则会被完全停止；新服务会按普通方式重新启动它。没有这样的标记时（任何普通的停止），服务的行为与以前完全一样：接口会被关闭。
+7. **新服务接管。** 写入时间不超过 2 分钟的标记会让新服务不清理其中列出的接口（残留的 xray 进程照常结束）。对于标记中的每个实例，如果接口仍在运行，且 WireGuard 配置的哈希与记录一致，则完全不动 WireGuard：只启动 xray（直接使用已经校验过的配置文件）和配置下发服务，而且在控制端点开放之前完成，让隧道最先恢复。配置已变化、接口已不存在或原本未同步的实例按普通方式启动（重建接口）。之后照常启动自动启动的实例。
+8. **健康检查。** 辅助进程检查新服务（见[健康检查与自动回滚](#健康检查与自动回滚)），把结果写入 `<数据目录>/run/upgrade-result.json`，并删除标记。
+
+### 中断范围与时长
+
+| 对象 | 升级期间 |
+|---|---|
+| WireGuard 接口、peer 和地址 | 保持运行；配置未变时不重建 |
+| 直连的 WireGuard 隧道（UDP） | 不中断 |
+| 经 xray 承载的隧道（Xray 模式的客户端、中转链、服务端的 Xray 入站） | xray 重启期间短暂停顿：通常远低于 1 秒（使用真实 xray 的自动化交接测试中约 100 毫秒，该测试在同一进程中运行新旧两个服务；真实重启还要加上新进程的启动时间和服务管理器本身的延迟）。经隧道的 TCP 连接（例如 SSH）会重传并继续。升级服务端时，它的 Xray 模式客户端会在 WireGuard 发出下一个数据包时重新连接 |
+| 服务端的配置下发服务（服务端口，默认 7600/tcp） | 服务重启期间不可用；恰好在这时执行的 `client fetch` 会失败，重试即可 |
+| 控制端点（TUI、命令行） | 服务重启期间不可用；这期间的运行类命令（`instance status`、`logs` 等）以退出码 6 失败，重新执行即可（配置类命令会像服务未运行时一样直接保存到 `state.json`） |
+| WireGuard 配置有变化，或最近一次变更已应用失败的实例 | 会重建，中断情况与 `instance restart` 相同（几秒） |
+
+### 各平台的实现
+
+| | Linux（systemd） | macOS（launchd） | Windows |
+|---|---|---|---|
+| 替换程序 | 复制到同目录并 fsync；把旧文件保留为 `advanced-wg.old`（硬链接，或复制）；用 `rename` 把副本覆盖到 `/usr/local/bin/advanced-wg`；同步目录 | 与 Linux 相同 | 运行中的 `.exe` 不能覆盖，但可以改名：`advanced-wg.exe` -> `advanced-wg.exe.old`（旧的备份仍被占用时依次用 `.old.1` 到 `.old.9`），再把检查过的副本改名为 `advanced-wg.exe` |
+| 启动辅助进程 | `systemd-run --unit advanced-wg-upgrade-<Unix 秒数> --collect --quiet ...`：位于独立的临时单元中，在服务的 cgroup 之外（否则 `KillMode=control-group` 会让它随旧服务一起结束） | 在新会话中启动（`setsid`），launchd 按进程组结束正在停止的任务时不会波及它 | 以脱离方式启动：无控制台、新进程组，在 Windows 允许时位于服务的 Job 对象之外；绝不会进入 xray 进程所在的「关闭即结束」Job 对象。如果服务本身运行在一个关闭时会结束其中所有进程、且不允许脱离的 Job 对象中，升级会被拒绝（退出码 2） |
+| 重启服务 | `systemctl restart advanced-wg` | `launchctl kill 15 system/com.alanwine.advanced-wg`（SIGTERM，让旧服务能为升级而停止），最多等待 30 秒直到进程更换（launchd 的 `KeepAlive` 会重新启动它），然后 `launchctl kickstart system/com.alanwine.advanced-wg` | 通过服务控制管理器停止 `advanced-wg` 服务，等待其停止后再启动 |
+| 交接期间的 WireGuard | 内核接口保持运行 | `wg-quick` 及其启动的 `wireguard-go` 运行在独立的进程组中，服务进程结束后它们继续运行 | `wireguard.exe` 注册的隧道服务 `WireGuardTunnel$<接口>` 既不停止也不卸载 |
+| 升级成功后的备份 | 保留 `advanced-wg.old`（一代），用于手动回滚 | 保留 `advanced-wg.old` | 辅助进程删除 `advanced-wg.exe.old`（如仍被占用：在服务下次启动时删除） |
+
+只有当服务就是服务管理器运行的那个进程时（通过 `systemctl show -p MainPID`、`launchctl print` 或服务控制管理器报告的进程 ID 判断），服务才会受理升级：在前台手动启动的服务（`advanced-wg service`）会拒绝，因为辅助进程无法重启它。Linux 上必须有 `systemd-run`；没有 systemd 的 Linux 请用自己的 init 系统停止服务，再用[离线模式](#服务未运行时)替换文件。
+
+### upgrade 命令
+
+```
+advanced-wg upgrade 新程序 [--dry-run] [--yes|-y] [--force] [--wait] [--json]
+```
+
+| 参数 | 含义 |
+|---|---|
+| `--dry-run` | 检查新程序并打印计划，不做任何修改。服务运行时，调用者、服务管理器、文件和目录的检查与真正升级时相同（上面的第 1-2 步；程序旁的副本随后删除）；离线模式下在临时目录中以当前用户身份运行一个副本。不能与 `--wait` 同时使用 |
+| `--yes`、`-y` | 不询问。不加时，在终端中命令会打印计划并询问 `Proceed? [y/N]`。标准输入不是终端时（脚本、`ssh 主机 '命令'`），或使用 `--json` 时，**必须**加 `--yes`（`--dry-run` 除外）；否则命令以退出码 2 结束 |
+| `--force` | 允许相同版本或降级 |
+| `--wait` | 服务受理后，等待辅助进程记录结果（最多 3 分钟，每秒查询一次，服务重启期间自动重连），并打印结果 |
+| `--json` | 以 JSON 输出计划；加 `--wait` 时为 `{"plan": ..., "result": ...}`（见 [JSON 输出](#json-输出)） |
+
+`upgrade` 是唯一可能提问的命令。计划列出本机将执行的步骤。下面是 Linux 上的节选示例（版本号和路径仅作示意）：
+
+```
+== Upgrade plan (linux) ==
+Installed binary:    /usr/local/bin/advanced-wg  (0.4.0)
+New binary:          /home/admin/advanced-wg-0.5.0  (0.5.0, linux/amd64)
+Backup:              /usr/local/bin/advanced-wg.old
+Running instances:   hq (awg0), branch (awg1)
+
+Steps:
+   1. Check the new binary: copy it to /usr/local/bin/.advanced-wg.upgrade-XXXXXXXXXXXX and run `version --json` (version, linux/amd64, handoff support)
+   ...
+   5. Start the helper in its own transient systemd unit (outside the service's cgroup): $ systemd-run --unit advanced-wg-upgrade-1767225600 ...
+   6. Helper: $ systemctl restart advanced-wg
+   7. Old service: stops the control endpoint, the config services and xray; the WireGuard interfaces awg0, awg1 stay up
+   8. New service: takes awg0, awg1 over (unchanged configuration: not rebuilt; changed: rebuilt) and starts xray again right away
+   9. Helper: health check within 30s: the control endpoint answers, version 0.5.0, every instance that was running is running and in sync
+  10. On failure: restore /usr/local/bin/advanced-wg.old, restart once more (never a second rollback); the reason goes to /var/lib/advanced-wg/run/upgrade-result.json and the service log
+  11. On success: remove the marker; /usr/local/bin/advanced-wg.old is kept for a manual rollback
+
+Notes:
+  - Kernel WireGuard interfaces stay up. A userspace wireguard-go (no kernel module) runs in the service's cgroup and stops with it: such an interface is rebuilt.
+  ...
+  - If the service is stopped or restarted by someone else before the helper restarts it, the helper does nothing (the new binary runs from the next start, unchecked); stopping it during the health check counts as a failure and is rolled back.
+```
+
+服务受理升级后，命令会给出提示（`Accepted: the service is restarting now ...`）并返回；加 `--wait` 时随后打印 `upgrade <旧> -> <新> succeeded` 或失败原因。
+
+`upgrade` 的退出码：
+
+| 退出码 | 情形 |
+|---|---|
+| 0 | 升级已受理（不加 `--wait`）或已成功（加 `--wait`）；`--dry-run`：检查通过；离线模式：文件已替换 |
+| 1 | 加 `--wait` 时：升级失败、已回滚，或 3 分钟内没有结果；对提问回答了「否」（`cancelled`）；运行中的服务版本过旧，不认识升级请求——报错会列出操作步骤（见[第一次升级](#从没有-upgrade-命令的版本升级)）；无法启动辅助进程；离线模式：服务已安装，但无法确定它运行的程序；其它错误 |
+| 2 | 新程序不存在或不是普通文件；它就是服务正在运行的程序（离线模式：就是要被替换的程序）；不是能在本机运行的 advanced-wg 程序（`version --json` 失败）；适用于其它操作系统或架构；相同版本或更旧且未加 `--force`；不支持升级交接（仅服务模式）；缺少 `--yes`（不是终端，或使用了 `--json`）；`--wait` 与 `--dry-run` 同时使用；服务不是由其服务管理器运行的、缺少 `systemd-run`，或（Windows）服务所在的 Job 对象会结束辅助进程 |
+| 7 | 调用者不是 root / 已提升权限的管理员 / SYSTEM，`--dry-run` 也一样（见[谁可以升级](#谁可以升级)）；Linux/macOS：新文件或被替换程序所在的目录可被其他用户写入；离线模式：没有写入程序所在目录的权限 |
+| 8 | 另一个升级仍在进行：其标记不到 10 分钟（超过 2 分钟且没有新服务接管的标记，会在服务启动时删除） |
+
+隐藏命令 `upgrade-helper` 在没有正在进行的升级时以退出码 3 结束。退出码 6 不会出现：服务未运行时 `upgrade` 会切换到离线模式。
+
+#### 服务未运行时
+
+如果服务没有运行（已停止或未安装），`upgrade` 会自己替换文件（离线模式）：对新文件和程序所在目录的检查、`version --json`、平台和版本的检查都相同（这里不要求支持交接），替换方式相同并保留 `.old`，但没有标记、没有辅助进程，也不重启。`--dry-run` 会在临时目录中以当前用户身份运行一个副本。
+
+离线模式替换的是**已安装的服务程序**，即在服务管理器中登记的程序（systemd 单元的 `ExecStart`、launchd plist 中的程序、Windows 服务的程序路径）——无论你用哪个 `advanced-wg` 执行这个命令，包括新文件本身：
+
+```sh
+sudo ./advanced-wg-new upgrade ./advanced-wg-new --yes     # 服务已停止：替换已安装的程序
+```
+
+只有服务未安装时，才会替换你正在运行的程序。如果服务已安装但无法确定它运行的程序，命令会停止（退出码 1）：请手动替换该程序。被替换的版本从已安装的程序中读取（`version --json`）；读取不到时显示为 `unknown`，此时接受任何版本的新文件。之后启动服务：`advanced-wg service start`。Windows 上 `.old` 文件会在服务下次启动时删除（如未被占用）；Linux/macOS 上会保留。
+
+### 谁可以升级
+
+- `upgrade` 会让服务以 root / LocalSystem 身份运行新文件。只有 **root**（Linux/macOS）或**已提升权限的管理员或 SYSTEM**（Windows）可以发起——`--dry-run` 也一样，**即使** `install --group 组名` 允许某个组使用控制端点。服务直接在连接上核对调用者身份（Linux 用 `SO_PEERCRED`，macOS 用 `LOCAL_PEERCRED`，Windows 用命名管道客户端进程的令牌）；该组的成员会得到退出码 7。无法确定身份时，请求会被拒绝。
+- Linux/macOS，新文件：命令检查的是**原始**文件——针对已打开的文件检查，交付的副本也是从同一个打开的文件复制的——离线模式同样如此。其属主必须是 root（不以 root 身份运行且服务未运行时：root 或你自己），且不允许组或其他用户写入。用 `sudo chown root: 文件` 和 `sudo chmod go-w 文件` 修正（否则退出码 7）。因此以普通用户身份下载的文件，需要先把属主改为 root。
+- Linux/macOS，被替换程序所在的目录：属主必须是 root（或执行命令的用户），且不允许组或其他用户写入（所有人可写的粘滞目录同样会被拒绝）——否则其他用户可能在检查与最终改名之间调换程序。会以退出码 7 拒绝；例如 Intel Mac 上属于 Homebrew 的 `/usr/local/bin`。这时请手动替换程序（`service stop`、复制、`service start`）。
+- 不能把服务正在运行的程序当作新文件（退出码 2）。
+- Windows：只检查调用者，不检查文件和目录；`%ProgramFiles%` 和数据目录（交付副本所在处）只有 Administrators 和 SYSTEM 可以写入。
+
+### 健康检查与自动回滚
+
+重启服务后，辅助进程最多用 **30 秒**检查：
+
+- 控制端点可以连接；
+- 服务报告的是新版本，而且来自新进程（启动 ID 不同，`info --json` 中显示为 `boot_id`）；
+- 升级前运行**且已同步**的每个实例重新在运行且已同步（`in_sync`）。
+
+以下情况只产生警告（随结果显示），绝不会导致回滚：升级前在运行、但最近一次变更在升级前就已应用失败的实例（它会按普通方式重新启动，可能因同样的原因再次失败），以及升级前也没有运行的自动启动实例。
+
+**有人停止了服务。** 如果管理员在升级受理之后、辅助进程重启服务**之前**停止或重启了服务，辅助进程不做任何操作——不重启、不检查、不回滚。新程序已经安装，将从下次启动起运行，但未经检查；结果显示为 `upgrade <旧> -> <新> failed: the service was stopped or restarted by someone else before the upgrade restart: ...`。在 30 秒健康检查**期间**停止服务则视为失败：会回滚并重启。计划的说明中写明了这两条规则。
+
+检查不通过时，辅助进程回滚**一次**：把交接标记为 `rolling_back`，用 `<程序>.old` 恢复已安装的程序（Windows：失败的程序改名为 `advanced-wg.exe.failed-<时间>`，尽可能删除，最迟在服务启动时删除），重启服务——恢复后的版本以同样的方式接管接口——并检查恢复后的版本。绝不会第二次回滚。结果显示为 `upgrade <旧> -> <新> failed and was rolled back: <原因>`，恢复后的服务会把原因写入服务日志。如果恢复或重启旧版本也失败了，结果会附加 `rollback problem: ...`（服务日志中也会记录）：请手动恢复（见[手动回滚](#手动回滚)）并查看日志。
+
+常见原因：`the control endpoint does not answer: ...`（新版本无法启动；见服务日志）、`the service runs version X, expected Y`、`the service was not restarted (still the same process)`、`instances not healthy: c1: not in sync (<最近的错误>)`。常见警告：`instance c1: ... (its last change had already failed to apply before the upgrade)`、`auto-start instance c2: not running (it was not running before the upgrade either)`。
+
+### 手动回滚
+
+- **Linux / macOS：** 旧程序保留为 `/usr/local/bin/advanced-wg.old`。升级回它即可：`sudo advanced-wg upgrade /usr/local/bin/advanced-wg.old --force`。只要那个版本支持升级交接，这一过程同样不中断隧道；之后 `.old` 中是较新的版本。如果不支持（`... does not support the seamless upgrade handoff`），用离线模式替换：`sudo advanced-wg service stop`、`sudo advanced-wg upgrade /usr/local/bin/advanced-wg.old --force --yes`、`sudo advanced-wg service start`——服务停止期间隧道会断开。
+- **Windows：** 升级成功后 `advanced-wg.exe.old` 会被删除。请自行保留上一版本的文件，然后升级回它：`advanced-wg upgrade C:\path\to\previous\advanced-wg.exe --force`。
+
+### 查看结果
+
+- `advanced-wg info` 和 `advanced-wg service status` 显示运行中的版本和一行 `Last upgrade:`，例如 `upgrade 0.4.0 -> 0.5.0 succeeded (2026-12-20 10:15:02)` 或 `upgrade ... failed and was rolled back: <原因>`。加 `--json` 时为 `last_upgrade` 字段；`info --json` 还会显示服务的 `boot_id` 和它运行的程序 `exe`（见 [JSON 输出](#json-输出)）。
+- `<数据目录>/upgrade.log` 是辅助进程自己的日志（重启、健康检查、回滚）；辅助进程启动时如果它已超过 1 MiB，会重新开始。Linux 上同样的内容也在辅助进程临时单元的日志中：`journalctl -u 'advanced-wg-upgrade-*'`。
+- 服务日志（见[日志](#日志)）：旧服务写入 `upgrade <旧> -> <新> accepted ...` 和 `stopped for the upgrade (WireGuard interfaces left up)`；新服务写入 `upgrade handoff from version ...`、`upgrade handoff: kept WireGuard interface awg0 up`、`upgrade handoff: running again: ...`，辅助进程完成后还有 `upgrade <旧> -> <新> succeeded`（或回滚原因）。实例日志（`advanced-wg logs 名称`）会说明接口是原样接管还是重建。
+- `<数据目录>/run/upgrade-result.json` 保存上次的结果；`<数据目录>/run/upgrade.json` 只在升级进行中存在。
+
+### 经隧道的 SSH 中升级
+
+常见情形：你通过机器自己的 Advanced-WG 隧道 SSH 登录它（例如从客户端执行 `ssh admin@10.66.0.1`）。
+
+- **会话不会断。** 接口和地址都保持不变。直连的 WireGuard 隧道完全不停顿；经 xray 的隧道在 xray 重启时短暂停顿。SSH 基于 TCP，会重传并继续；最多是输出卡顿片刻。
+- **不需要 tmux 或 screen。** 服务受理升级后命令立即返回；其余步骤由服务和脱离的辅助进程完成。即使 SSH 会话真的断了，升级也会继续。（用 tmux/screen 也无妨。）
+- **查看结果：** 加 `--wait` 在同一会话中查看，或者约 30 秒后重新登录并执行 `advanced-wg info`。
+- **在一台机器上第一次升级时，准备第二条不依赖隧道的登录途径**——服务商的控制台、带外管理，或经公网地址的 SSH——以防隧道中断得更久：接口被重建时（见[限制](#限制)），或回滚期间（最多 30 秒的健康检查，然后再重启一次）。先执行 `--dry-run`：计划中会列出将要交接的实例。
+- **确认会话没有断：** 升级前，经隧道再开一个 SSH 会话，在其中运行时间戳循环：`while true; do date +%T.%N; sleep 0.2; done`。在第一个会话中加 `--wait` 执行升级。完成后，该循环仍在同一个会话中输出，两行之间的最大间隔就是中断时长。也可以在另一端执行 `ping -i 0.2 <VPN 地址>`（Windows：`ping -t <VPN 地址>`），统计丢失的回复。
+
+### 从没有 upgrade 命令的版本升级
+
+不中断隧道的升级需要**运行中的服务**支持升级请求。如果服务的程序还不支持——已安装程序的 `advanced-wg version --json` 中没有 `"handoff"` 字段，或者已安装的 `advanced-wg upgrade` 返回 `unknown command "upgrade"`——就必须在服务停止的情况下升级一次，从第一步到最后一步之间隧道中断。使用**新**程序执行（以 root 身份；Windows 上在已提升权限的终端中）：
+
+```sh
+sudo ./advanced-wg-new service stop
+sudo ./advanced-wg-new upgrade ./advanced-wg-new --yes    # 离线模式：替换已安装的服务程序
+sudo ./advanced-wg-new service start
+```
+
+如果在旧服务运行时执行 `sudo ./advanced-wg-new upgrade ./advanced-wg-new`，它会以 `the running service is too old for a seamless upgrade (it has no upgrade route) ...`（退出码 1）结束，并用你所运行程序的路径打印出上面这三步。
+
+停止旧服务会停止所有实例并关闭它们的接口；`service start` 之后只有**自动启动**的实例会重新运行——其它实例请用 `advanced-wg instance start 名称` 启动。如果你是经隧道连接的，请准备第二条登录途径。此后 `advanced-wg upgrade` 就能不中断隧道地升级了。
+
+另一种方法：`sudo ./advanced-wg-new install` 同样会把新程序复制到标准位置并重启服务（Windows：先停止服务，替换文件，再启动），但它会按自己的参数重写服务定义：请重复第一次安装时的选项（`--data`、`--group`、`--lang`），否则它们会恢复为默认值。
+
+### 限制
+
+- **使用用户态 `wireguard-go` 的 Linux。** 没有内核模块时，`wg-quick` 会改用 `wireguard-go`，它运行在服务的 cgroup 中，会随旧服务一起结束（`KillMode=control-group`）。接口随之消失，新服务会重建它：中断情况与 `instance restart` 相同。Linux 5.6 及以后的内核已内置 WireGuard。
+- **macOS 尚未在真机上验证。** `wireguard-go`（在独立进程组中）和辅助进程（在独立会话中）能否在重启（`launchctl kill 15`，然后 `launchctl kickstart`）后继续存在，是按设计推断的，尚未测试。如果 `wireguard-go` 确实结束了，新服务会重建接口（短暂中断）。
+- **程序所在目录可被其他用户写入**（例如 Intel Mac 上属于 Homebrew 的 `/usr/local/bin`）：`upgrade` 以退出码 7 拒绝，离线模式也一样；请手动替换程序。
+- **WireGuard 配置有变化就会重建。** 接管时比较的是每个接口渲染出的 WireGuard 配置的哈希。如果新版本渲染出的配置不同，或者已保存的配置与接口正在使用的不一致，该实例就会重建（实例日志中显示 `the configuration of awg0 changed (or was not recorded); rebuilding the interface`）。
+- **最近一次变更已应用失败的实例**（`instance status` 显示错误、未同步）会被旧服务完全停止，再由新服务按普通方式重新启动（重建接口）。如果它没能恢复同步，这只是警告，不会导致回滚。
+- **同一时间只能进行一个升级。** 之前的升级尚未结束时，新的请求会被拒绝（退出码 8）。辅助进程结束或崩溃后留下的标记，在超过 2 分钟后会于服务下次启动时删除，最多阻止新的升级 10 分钟。
+- **验证情况。** 升级功能有自动化测试覆盖（模拟的 WireGuard 后端、真实的 xray），但服务管理器相关的步骤（systemd-run 和 systemctl、launchctl、服务控制管理器）、Linux/macOS 上的调用者核验、真实的 WireGuard 接口，以及包含进程启动在内的真实中断时长，都还没有在真实机器上验证。欢迎反馈结果（见[验证清单](#15-新安装的验证清单)）。
+
+---
+
+## 11. 命令行参考
 
 ```
 advanced-wg [全局参数]                          打开 TUI
-advanced-wg [全局参数] <命令> [参数]            执行命令（绝不弹出交互提示）
+advanced-wg [全局参数] <命令> [参数]            执行命令（不弹出交互提示；在终端中
+                                                执行 upgrade 且未加 --yes 时除外）
 advanced-wg help [命令]  |  advanced-wg <命令> --help
 ```
 
-命令从不提问，可以放心用在脚本里。破坏性操作必须加 `--yes`。实例、节点和服务端入站既可以用**名称**也可以用 **ID** 指定；如果一个名称匹配到多项，请改用 ID（`instance list` / `node list` / `inbound list` 中可以看到）。`server|client create` 加上 `--if-not-exists` 后，脚本可以重复执行：条目已存在时会输出它并以 0 退出。
+命令从不提问，可以放心用在脚本里（唯一的例外：在终端中执行 `upgrade` 且未加 `--yes` 时，会先显示计划并询问后再开始）。破坏性操作必须加 `--yes`。实例、节点和服务端入站既可以用**名称**也可以用 **ID** 指定；如果一个名称匹配到多项，请改用 ID（`instance list` / `node list` / `inbound list` 中可以看到）。`server|client create` 加上 `--if-not-exists` 后，脚本可以重复执行：条目已存在时会输出它并以 0 退出。
 
 ### 全局参数与环境变量
 
@@ -957,7 +1154,8 @@ advanced-wg help [命令]  |  advanced-wg <命令> --help
 ```
 advanced-wg server create --name 名称 [选项] [--if-not-exists] [--json]
 advanced-wg server set 名称 [选项] [--no-wait] [--json]
-advanced-wg server show 名称 [--json]            令牌、指纹、端口、需放行的端口、接入串模板
+advanced-wg server show 名称 [--json]            令牌、指纹、端口、需放行的端口、接入串模板、
+                                                 转发检查（运行中的服务端，Linux）
 advanced-wg server join-url 名称 --host 地址 [--port 端口] [--json]
 advanced-wg server token 名称 [--regenerate --yes] [--json]
 advanced-wg server peers 名称 [--json]           已注册客户端及实时统计（需要服务）
@@ -970,11 +1168,11 @@ advanced-wg server remove-peer 名称 客户端 --yes [--no-wait] [--json]
 | 选项 | 含义 | 默认值 |
 |---|---|---|
 | `--name 名称` | 实例名称（`set` 时为改名） | |
-| `--iface 名称` | WireGuard 接口 | 第一个空闲的 `awgN` |
+| `--iface 名称` | WireGuard 接口（`""` 表示第一个空闲的 `awgN`） | 第一个空闲的 `awgN` |
 | `--api-port 端口` | 配置下发服务的 TCP 端口 | 7600 |
 | `--wg-port 端口` | WireGuard UDP 端口 | 51820 |
 | `--subnet CIDR` | VPN 网段（服务端为 `.1`） | 10.66.0.0/24 |
-| `--mtu N` | MTU | 1420 |
+| `--mtu N` | MTU（`0` 即 1420） | 1420 |
 | `--xray` / `--no-xray` | 启用或停用 Xray 入站 | 启用 |
 | `--xray-port 端口` | Xray TCP 端口 | 8443 |
 | `--inbound 名称\|ID\|auto` | 把[服务端入站库](#inbound)中的条目复制到服务端，或用 `auto` 表示自动 VLESS + REALITY 入站；条目自带端口时会设置 Xray 端口，除非给出了 `--xray-port` | auto |
@@ -1007,7 +1205,7 @@ advanced-wg client show 名称 [--json]
 | `--mode direct\|xray` | WireGuard 直连 UDP，或经 Xray 传输（默认 direct） |
 | `--local-port 端口` | Xray 隧道的本地 UDP 端口（默认 51821） |
 | `--chain n1,n2` | 中转节点，名称或 ID，第一跳在前（`""` 表示清空） |
-| `--iface 名称` | WireGuard 接口 |
+| `--iface 名称` | WireGuard 接口（`""` 表示第一个空闲的 `awgN`） |
 | `--autostart[=false]` | 随服务启动 |
 | `--fetch` | （`create`）创建后立即从服务端获取配置 |
 | `--if-not-exists` | （`create`）客户端已存在时输出它并以 0 退出 |
@@ -1027,7 +1225,7 @@ advanced-wg node test 节点 [--json]       TCP 连接延迟
 advanced-wg node delete 节点 --yes [--json]
 ```
 
-字段（与 TUI 节点表单一一对应）：`--name`、`--protocol`（vless | vmess | trojan | shadowsocks | socks | http）、`--address`、`--port`、`--uuid`、`--password`、`--username`、`--method`、`--alter-id`、`--flow`、`--network`（tcp | ws | grpc | httpupgrade | xhttp）、`--security`（none | tls | reality）、`--sni`、`--alpn`、`--fingerprint`、`--public-key`、`--short-id`、`--spider-x`、`--path`、`--host`、`--allow-insecure[=false]`。修改节点会同步更新所有正在使用它的运行中客户端。节点只用作中转跳点；服务端入站有独立的命令组（见下文），不能与节点相互转换。
+字段（与 TUI 节点表单一一对应）：`--name`、`--protocol`（vless | vmess | trojan | shadowsocks | socks | http）、`--address`、`--port`、`--uuid`、`--password`、`--username`、`--method`、`--alter-id`、`--flow`、`--network`（tcp | ws | grpc | httpupgrade | xhttp）、`--header-type`（none | http；tcp 的 HTTP 头伪装，使用 `--host` 和 `--path`）、`--security`（none | tls | reality）、`--sni`、`--alpn`、`--fingerprint`、`--public-key`、`--short-id`、`--spider-x`、`--path`、`--host`、`--pin-cert-sha256`（TLS：服务器证书的 SHA-256，可带冒号；用于固定自签名证书）。`--name ""` 把名称设为地址。`--allow-insecure` 会被拒绝（Xray 已移除 allowInsecure，请改用 `--pin-cert-sha256`）；`--allow-insecure=false` 只用于清除旧版本保存在节点上的该选项。若链接格式无法表示节点的设置（例如 SOCKS 节点使用 TLS），`node link` 失败（退出码 2）：此类节点请用 `export`。修改节点会同步更新所有正在使用它的运行中客户端。节点只用作中转跳点；服务端入站有独立的命令组（见下文），不能与节点相互转换。
 
 ### inbound
 
@@ -1047,11 +1245,11 @@ advanced-wg server create|set 名称 --inbound 入站|auto
 | `--name 名称` | 条目名称（唯一，不区分大小写；`auto` 为保留名称） |
 | `--protocol 协议` | `vless`、`vmess`、`trojan` 或 `shadowsocks` |
 | `--port 端口` | 复制此条目的服务端将使用的 Xray TCP 端口（`0` 或不写：沿用服务端的 `--xray-port`） |
-| `--uuid ID` | vless / vmess 用户 ID（不写则自动生成） |
-| `--password 密码` | trojan 密码，或 base64 编码的 Shadowsocks 2022 密钥（不写则自动生成） |
+| `--uuid ID` | vless / vmess 用户 ID（不写或为空则自动生成） |
+| `--password 密码` | trojan 密码，或 base64 编码的 Shadowsocks 2022 密钥（不写或为空则自动生成） |
 | `--method 方式` | `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm` 或 `2022-blake3-chacha20-poly1305` |
 | `--network 传输` | `tcp`、`ws`、`httpupgrade`、`xhttp` 或 `grpc`（可用值取决于协议和安全层） |
-| `--path 路径` | ws / httpupgrade / xhttp 的路径，或 gRPC 服务名（不写则自动生成） |
+| `--path 路径` | ws / httpupgrade / xhttp 的路径，或 gRPC 服务名（不写或为空则自动生成） |
 | `--host 主机` | HTTP Host 头（ws / httpupgrade / xhttp） |
 | `--security 安全层` | `none`、`tls` 或 `reality` |
 | `--cert-file 文件`、`--key-file 文件` | `tls`：服务端上的 PEM 证书和私钥文件 |
@@ -1059,8 +1257,8 @@ advanced-wg server create|set 名称 --inbound 入站|auto
 | `--pin-cert[=false]` | `tls`：客户端固定证书的 SHA-256（用于自签名证书） |
 | `--reality-dest 主机:端口` | `reality`：目标（默认 `www.microsoft.com:443`） |
 | `--reality-server-names 列表` | `reality`：逗号分隔的服务器名（默认为目标 host） |
-| `--reality-private-key 私钥` | `reality`：x25519 私钥（不写则自动生成；公钥由它推导） |
-| `--reality-short-id 十六进制` | `reality`：short ID（不写则自动生成） |
+| `--reality-private-key 私钥` | `reality`：x25519 私钥（不写或为空则自动生成；公钥由它推导） |
+| `--reality-short-id 十六进制` | `reality`：short ID（不写或为空则自动生成） |
 | `--connect-address 主机` | 客户端改为连接的地址，代替服务端地址（例如 CDN 域名） |
 | `--connect-port 端口` | 客户端连接的端口（默认为服务端的 Xray 端口） |
 | `--sni 名称` | 客户端发送的服务器名（`tls`：默认取 Host 头；`reality`：须为服务器名之一） |
@@ -1110,6 +1308,15 @@ advanced-wg version [--json]
 
 install、uninstall 和 service 的说明见[安装选项](#安装选项)。
 
+### upgrade
+
+```
+advanced-wg upgrade 新程序 [--dry-run] [--yes|-y] [--force] [--wait] [--json]
+                                                 （仅限 root / 已提升权限的管理员）
+```
+
+替换已安装的程序，并以交接方式重启服务：WireGuard 接口保持运行，xray 重启。`--dry-run` 只检查并打印计划；没有终端时以及使用 `--json` 时必须加 `--yes`（`--dry-run` 除外）；`--force` 允许相同版本或降级；`--wait` 等待结果（升级失败或已回滚时退出码为 1）。服务未运行时，替换的是已安装的服务程序（服务未安装时为你正在运行的程序），不重启；新程序可以就是你正在运行的程序。Linux/macOS 上新文件的属主必须是 root 且不允许组或其他用户写入，被替换程序所在的目录也不允许其他用户写入。结果显示在 `info` 和 `service status` 中（`Last upgrade`）。原理、各平台行为、退出码和回滚见[升级](#10-升级)。`upgrade-helper` 是服务在升级期间启动的隐藏命令，请勿手动执行。
+
 ### 退出码
 
 | 退出码 | 含义 |
@@ -1136,8 +1343,23 @@ Status      {"running": bool, "busy": bool, "since": time (omitted if empty),
              "last_error": string (omitted if empty), "applied_at": time (omitted if empty)}
 
 Instance    {"id", "name", "kind": "server"|"client", "interface", "auto_start": bool,
-             "status": Status, "server": Server (show only), "client": Client (show only)}
+             "status": Status, "server": Server (show only), "client": Client (show only),
+             "forwarding_check": ForwardCheck (server show of a running server on Linux only,
+                                 else omitted)}
             (instance list = [Instance]; instance status NAME = Instance, without NAME = [Instance])
+
+ForwardCheck  (read-only check of a running server on Linux: IP forwarding off, or ufw /
+              iptables / Docker / nftables dropping traffic between its clients; run by the
+              service when the server starts, again on request when older than a minute)
+            {"instance_id", "name", "interface", "checked_at": time,
+             "findings": [{"kind": "forwarding_off"|"forward_dropped"|"unknown",
+                           "family": "ipv4"|"ipv6"|"ipv4+ipv6",
+                           "source": "sysctl"|"ufw"|"iptables"|"ip6tables"|"docker"|"nftables",
+                           "message", "fix": [command], "note" (omitted if empty),
+                           "text" (message, fix and note as one paragraph)}]
+                         ([] = no problem found),
+             "checked": [string], "skipped": [string] (both omitted if empty)}
+            (texts are in the language of the service)
 
 Server      {"api_port", "wg_port", "subnet", "mtu", "public_key", "token", "fingerprint",
              "xray": {"enabled": bool, "port", "security": "reality"|"none"|"tls", "reality_dest",
@@ -1153,7 +1375,7 @@ CopiedInbound  (a server inbound library entry copied into the server; omitted w
                server uses the automatic VLESS + REALITY inbound)
             {"protocol": "vless"|"vmess"|"trojan"|"shadowsocks",
              "network": "tcp"|"ws"|"httpupgrade"|"xhttp"|"grpc", "security": "none"|"tls"|"reality",
-             "method", "path", "host", "sni", "cert_file", "key_file", "pin_cert": bool,
+             "method", "path", "host", "sni", "fingerprint", "cert_file", "key_file", "alpn", "pin_cert": bool,
              "reality_dest", "reality_server_names", "reality_public_key", "reality_short_id",
              "connect_address", "connect_port", "copied_from"}   (optional fields omitted if empty)
 
@@ -1191,13 +1413,17 @@ server peers         {"instance": name, "running": bool, "peers": [{"name", "ip"
 server remove-peer   {"removed": Peer (as in peers), "apply": Apply}
 
 Node        {"id", "name", "protocol", "address", "port", "username", "method", "alter_id",
-             "flow", "network", "security", "sni", "alpn", "fingerprint", "public_key",
-             "short_id", "spider_x", "path", "host", "allow_insecure", "has_credentials": bool}
-            (optional fields omitted if empty; UUID and password are never shown: use node link)
+             "flow", "network", "header_type", "security", "sni", "alpn", "fingerprint", "pin_cert_sha256", "public_key",
+             "short_id", "spider_x", "path", "host", "allow_insecure" (only a node saved by an older
+             version; it cannot be used: Xray removed allowInsecure), "has_credentials": bool}
+            (optional fields omitted if empty, except alter_id, which VMess nodes always
+             carry, also when 0; UUID and password are never shown: use node link)
             node list = [Node]; node show / node add = Node
-node import          {"added": [Node], "errors": [string]}
+node import          {"added": [Node], "errors": [string], "warnings": [string]}  (warnings: per-node notes,
+                      e.g. a link asked to skip the certificate check, which was dropped)
 node set             {"node": Node, "apply": [Apply] (running clients using the node)}
-node link            {"id", "name", "link"}
+node link            {"id", "name", "link"}  (exit code 2 when the link format cannot carry the
+                      node's settings, e.g. TLS on a SOCKS node)
 node test            {"id", "name", "ok": bool, "latency_ms": float, "error": string}
 
 Inbound     {"id", "name", "protocol": "vless"|"vmess"|"trojan"|"shadowsocks", "port" (0 = the
@@ -1222,8 +1448,26 @@ export               the network.yaml document as JSON (same field names)
 service status       {"installed": bool, "running": bool, "detail" (omitted if empty), "endpoint",
                       "reachable": bool, "access": "ok"|"denied"|"unavailable",
                       "version", "data_dir" (both omitted unless access is ok),
-                      "running_instances": int}
-version              {"version", "os", "arch"}
+                      "running_instances": int,
+                      "last_upgrade": UpgradeResult (omitted if there was none)}
+version              {"version", "os", "arch", "handoff": int (upgrade handoff protocol, 1;
+                      missing in versions without the upgrade command)}
+
+UpgradeResult        {"time", "from", "to", "ok": bool, "rolled_back": bool,
+                      "reason" (omitted if empty), "warnings": [string] (omitted if none),
+                      "rollback_error" (omitted if empty)}
+                     (info --json and service status --json: "last_upgrade", omitted if none)
+info (upgrade fields) "boot_id" (random ID of the service process), "exe" (the binary the
+                      service runs from), both service mode only and omitted otherwise;
+                      "last_upgrade": UpgradeResult (omitted if none)
+info (forwarding)    "forwarding_checks": [ForwardCheck] (running servers, Linux only; omitted
+                      otherwise)
+upgrade              {"accepted": bool (false for --dry-run), "dry_run": bool, "offline": bool
+                      (the service was not running: file replaced only), "os": "linux/amd64",
+                      "exe", "backup", "new_file", "old_version", "new_version",
+                      "instances": [{"id", "name", "interface"}] (running, handed over),
+                      "steps": [string], "notes": [string] (omitted if none)}
+upgrade --wait       {"plan": as upgrade, "result": UpgradeResult or null (no result in time)}
 ```
 
 示例：在脚本中等待客户端同步完成。
@@ -1234,7 +1478,7 @@ until advanced-wg instance status c1 --json | jq -e '.status.in_sync' >/dev/null
 
 ---
 
-## 11. network.yaml 参考
+## 12. network.yaml 参考
 
 文件最多有五个顶层键：`settings`、`servers`、`clients`、`nodes`、`inbounds`。标注“机密”的字段只有 `export --include-secrets` 才会导出。规则见[教程 E](#7-教程-e---用-apply-和-export-做声明式配置)。
 
@@ -1296,16 +1540,18 @@ until advanced-wg instance status c1 --json | jq -e '.status.in_sync' >/dev/null
 | 字段 | 含义 |
 |---|---|
 | `name` | 节点名称（匹配依据；覆盖链接中的名称） |
-| `link` | 分享链接（`vless://`、`vmess://`、`trojan://`、`ss://`、`socks://`、`http://`） |
+| `link` | 分享链接（`vless://`、`vmess://`、`trojan://`、`ss://`、`socks://`、`http://`，`https://` 表示经 TLS 连接的 HTTP 代理） |
 | `protocol` | `vless`、`vmess`、`trojan`、`shadowsocks`、`socks` 或 `http` |
 | `address`、`port` | 节点地址和端口 |
 | `uuid`、`password` | 机密：凭据 |
 | `username`、`method`、`alter_id`、`flow` | 协议参数 |
 | `network` | `tcp`、`ws`、`grpc`、`httpupgrade` 或 `xhttp` |
+| `header_type` | 仅 `tcp`：`none`（或留空）或 `http`（HTTP 头伪装；请求使用 `host` 和 `path`，均可用逗号分隔多个值）。导入时取自 VMess 的 `type` 和 VLESS/Trojan 的 `headerType` |
 | `security` | `none`、`tls` 或 `reality` |
-| `sni`、`alpn`、`fingerprint`、`allow_insecure` | TLS 参数 |
+| `sni`、`alpn`、`fingerprint`、`pin_cert_sha256` | TLS 参数（`pin_cert_sha256`：服务器证书的 SHA-256，用于固定自签名证书） |
+| `allow_insecure` | 为 `true` 时被拒绝：Xray 已移除 allowInsecure，请改用 `pin_cert_sha256`。`false` 用于清除旧版本保存在节点上的该选项；`export` 不会写出它。要求它的分享链接（`link:`）会去掉它应用并给出警告 |
 | `public_key`、`short_id`、`spider_x` | REALITY 参数 |
-| `path`、`host` | 传输路径和 Host 头 |
+| `path`、`host` | 传输路径和 Host 头（也用于 `tcp` HTTP 头伪装的请求） |
 
 ### inbounds
 
@@ -1384,7 +1630,7 @@ inbounds:
 
 ---
 
-## 12. 内部机制
+## 13. 内部机制
 
 ### 热更新与一致性
 
@@ -1411,7 +1657,7 @@ inbounds:
 
 - xray 子进程随服务一起退出：Windows 上它们位于设置了 `KILL_ON_JOB_CLOSE` 的 Job 对象中，Linux 上设置了 `Pdeathsig` = SIGKILL。
 - 所有系统上都会用 `<数据目录>/run` 中的 PID 文件清理崩溃后残留的进程（macOS 上这是唯一的机制）。只有在核对了可执行文件、命令行和启动时间之后，才会结束对应进程。
-- 服务启动时，会先关闭未运行实例遗留下来的 WireGuard 接口，再启动标记为自动启动的实例（用 `instance enable|disable` 控制）。
+- 服务启动时，会先关闭未运行实例遗留下来的 WireGuard 接口，再启动标记为自动启动的实例（用 `instance enable|disable` 控制）。在 `advanced-wg upgrade` 期间，新的交接标记（`<数据目录>/run/upgrade.json`，写入不超过 2 分钟）会让新服务改为接管其中列出的接口，见[升级](#10-升级)。
 - xray 进程意外退出会自动重启。
 
 ### 安全设计
@@ -1422,12 +1668,13 @@ inbounds:
 - 每个客户端独立的预共享密钥；在服务端移除客户端立即生效。
 - `state.json`（含私钥）及所有生成的配置文件权限均为 0600。系统数据目录在 Linux/macOS 上为 0700、属主 root，在 Windows 上通过 ACL 限定为仅 SYSTEM 和 Administrators 可访问。
 - 本地控制 API 默认只接受 root / 管理员（Linux/macOS 上也可在安装时指定一个组），详见[控制端点与权限](#控制端点与权限)。命令行的 JSON 输出中绝不包含私钥或客户端令牌。
+- `advanced-wg upgrade` 会让服务以 root / LocalSystem 身份运行新程序，因此服务只接受 root 或已提升权限的管理员 / SYSTEM 发起的升级，并直接在连接上核对身份（即使 `install --group` 向某个组开放了控制端点也一样）。Linux/macOS 上，新文件的属主必须是 root，且不允许组或其他用户写入（检查的是原始文件，并从同一个打开的文件复制），被替换程序所在的目录也不允许其他用户写入。文件被直接执行，绝不经过 shell；详见[谁可以升级](#谁可以升级)。
 - 服务器地址为公网地址时，不允许使用不带加密层的 Xray（自动入站的 `none`，或使用 VLESS / Trojan 且为 `none` 的入站库入站），详见[不带加密层的 Xray](#不带加密层的-xray)。Shadowsocks 2022 和 VMess 自带加密。
 - 使用 TLS 的服务端入站，其证书按客户端信任的根证书校验；自签名证书则按 SHA-256 固定（`pin_cert`）；不存在跳过校验的选项。与自动入站一样，每个入站库入站都经 TCP 承载 WireGuard 的 UDP，并且只能到达服务端本机的 WireGuard 端口。
 
 ---
 
-## 13. 故障排查
+## 14. 故障排查
 
 错误信息以英文输出为例；切换为中文后会显示对应的中文提示。
 
@@ -1441,21 +1688,34 @@ inbounds:
 | `certificate fingerprint mismatch! expected ..., got ...`，退出码 **4** | 服务端证书与已固定的不一致：服务端实例被重建过，或连接被人拦截。如果服务端确实换了，请重新获取接入串并重建客户端（或设置 `--fingerprint`）。令牌错误或已被重置时也返回退出码 4；失败 5 次后来源 IP 会被封禁 5 分钟。 |
 | 冲突，退出码 **8**（`an instance named "s1" already exists`、`service port 7600 (TCP) is already used by instance "s1"`、`interface name awg0 is already used by another instance`） | 换一个名称、端口或接口，脚本中可以使用 `--if-not-exists`。同时确认没有其它程序占用该端口。 |
 | 退出码 **5** | 网络不通：无法访问服务端的服务端口（或节点）。检查地址、防火墙和云安全组。 |
+| `节点「名称」：Xray 已移除 allowInsecure ...`（启动客户端、`node add/set`、`apply` 时），或 xray 自己的 `The feature "allowInsecure" has been removed and migrated to "pinnedPeerCertSha256" ...` | 新版 Xray 不再接受 allowInsecure（跳过服务器证书验证）。Advanced-WG 不会再写出它；旧版本保存的带此选项的节点会在服务启动时列出，在 `node show` / `node list` 和 TUI 中标出，代理链使用它的客户端无法启动。请改为固定服务器证书：用 `openssl s_client -connect 主机:端口 -servername SNI </dev/null 2>/dev/null \| openssl x509 -noout -fingerprint -sha256` 获取 SHA-256，然后执行 `advanced-wg node set 节点 --allow-insecure=false --pin-cert-sha256 <SHA-256>`（TUI：在节点上按 `e`，填写「固定证书 SHA-256」；保存表单即去掉 allowInsecure）。如果证书来自公共 CA，则无需固定，只需清除该选项。 |
 | `经由代理链获取配置失败（本机 -> hop1 [...] -> 服务端 主机:7600）：连接服务端失败: Post "https://主机:7600/v1/register": EOF ...`，退出码 **5** | 客户端设置了代理链，获取配置也经过代理链，而链上某一跳失败了：连接根本没有到达服务端（在服务端或本机按 7600 端口抓包都看不到）。报错会说明第一跳能否建立 TCP 连接。用 `advanced-wg node test 节点` 逐个检查节点，修复或替换（`node set`），或者去掉代理链再获取：`advanced-wg client set 名称 --chain ""`（TUI：按 `e`，取消所有中转节点的勾选），然后 `client fetch 名称`。临时 xray 自己的日志（以 `[代理链 xray]` 开头，至少为 info 级别）在 `advanced-wg logs 名称` 和服务日志中。旧版本在这里只显示 `连接服务端失败: ... EOF`。 |
 | 代理链删不掉：在 TUI 中取消所有节点的勾选并保存后，代理链仍然存在 | 已在 0.4.0 修复。旧版本中，连接服务的 TUI 会把空的代理链当作「未修改」发送。旧版本的绕过办法：`advanced-wg client set 名称 --chain ""`。 |
 | 客户端在运行但没有握手（`server peers` 没有 HANDSHAKE，ping 不通） | 直连模式：服务端的 WireGuard UDP 端口是否已放行、链路上是否被拦截？可以试试 Xray 模式。Xray 模式：Xray TCP 端口是否已放行，两端的 xray 是否在运行（`instance status` 中的 `Xray running`），REALITY 目标站点在服务端能否访问？查看两端的 `advanced-wg logs <名称>`（可用 `settings set --xray-log-level info` 提高详细程度）。客户端是否已在服务端被移除？那就重新获取配置。 |
+| 客户端之间能 ping 通，但 SSH 等 TCP 连接超时（服务端自己能 SSH 到每个客户端） | 服务端防火墙丢弃了从 WireGuard 接口进入、又从同一接口转发出去的流量，却放行了 ping。ufw 下很常见：默认的 `deny (routed)` 会把 iptables `FORWARD` 链策略设为 `DROP`，而 ufw 的 `before.rules` 放行转发的 ICMP echo-request（`sudo iptables -L FORWARD -v -n` 显示 `Chain FORWARD (policy DROP ...)`）。只检查 `net.ipv4.ip_forward` 看不出这个问题。在 Linux 上，服务会在服务端启动时检测到它：`advanced-wg logs 名称` 和服务日志中出现一行 `警告: awg0 上客户端之间的流量被防火墙丢弃 ...`（英文界面为 `warning: Traffic between clients on awg0 is dropped by the firewall ...`），并附修复命令；`advanced-wg info`、`server show 名称`（`转发检查：` 一行）和 TUI 的服务端页面（按 `f` 重新检查）也会显示。用 ufw 修复：`sudo ufw route allow in on awg0 out on awg0`。纯 iptables：`sudo iptables -I FORWARD -i awg0 -o awg0 -j ACCEPT`（不会持久保存：`sudo netfilter-persistent save`）；有 Docker 的主机改用 `DOCKER-USER` 链代替 `FORWARD`。nftables：在 forward 链中加入 `iifname "awg0" oifname "awg0" accept`。如果 IP 转发也没开：`sudo sysctl -w net.ipv4.ip_forward=1`，以及 `echo net.ipv4.ip_forward=1 \| sudo tee -a /etc/sysctl.d/99-advanced-wg.conf`。 |
 | `the server's Xray has no security layer (none), and Xray only allows plain VLESS to private/LAN addresses, but <host> is public ...` | 在服务端启用 REALITY：`advanced-wg server set <名称> --xray-security reality`，然后在客户端 `client fetch`；或者改用内网地址。 |
 | `the change was saved, but applying it failed: ...` / `... did not apply it within 60s`，退出码 1 | 配置已保存，但运行中的实例未能应用。查看 `instance status <名称>`（`last_error`）和 `logs <名称>`；通常 `instance restart <名称>` 即可解决。 |
 | `cannot start xray: TLS certificate file ... cannot be read: ...` | 服务端使用了带 TLS 的入站库入站，而证书或私钥文件缺失，或服务（root / SYSTEM）无法读取。修正路径（`inbound set 名称 --cert-file ...`，再用 `server set 名称 --inbound 名称` 重新复制）或文件权限，然后 `instance restart 名称`。 |
 | 服务端的入站、Xray 端口或证书变化后，客户端连不上了 | 客户端不会察觉服务端的变化：在每个客户端上执行 `advanced-wg client fetch 名称`（TUI：`f`）。0.4 之前版本的客户端无法使用基于原始 TCP 的 VLESS 以外的入站库入站：请升级它们。 |
 | `the server's Xray inbound is Trojan without a security layer (none) ...` | 为服务端选用带 TLS 的入站（`server set 名称 --inbound 入站`），然后 `client fetch`；或者改用内网地址。 |
 | 放在 CDN 后面时 TLS 握手失败或连接被关闭 | 确认 CDN 用 TLS 连接源站（“full” 模式）、转发 WebSocket（或 XHTTP）、使用服务端的 Xray 端口，并且没有启用 `pin_cert`。`inbound show` 中的 Host 和连接地址应为 CDN 域名。 |
+| `upgrade`：`this needs root / an elevated Administrator (caller: uid 1000, pid ...)`，退出码 **7** | 只有 root 或已提升权限的管理员 / SYSTEM 可以升级，`--dry-run` 也一样，`install --group` 组的成员同样不行。请使用 `sudo`，Windows 上使用已提升权限的终端。见[谁可以升级](#谁可以升级)。 |
+| `upgrade`：`the new binary must be owned by root (it is owned by uid 1000) ...` 或 `the new binary must not be writable by group or others (mode ...)`，退出码 **7** | Linux/macOS：检查的是原始文件，离线模式也一样。以普通用户身份下载的文件需要先把属主改为 root：`sudo chown root: 文件`、`sudo chmod go-w 文件`。 |
+| `upgrade`：`the directory of the installed binary, DIR (owner uid ..., mode ...), can be written by other users ...`，退出码 **7** | Linux/macOS：其他用户可能在升级过程中调换程序，因此被拒绝（例如 Intel Mac 上属于 Homebrew 的 `/usr/local/bin`）。如果没有其它程序依赖它，可把目录属主改为 root 并去掉组/其他用户写权限；否则请手动替换程序（`service stop`、复制、`service start`）。 |
+| `upgrade`：`the new binary is for linux/arm64, but this system is linux/amd64`、`the new file does not run as an advanced-wg binary on this system ...`、`the new binary (X) is older than the running version (Y); add --force to downgrade`、`the new binary has the same version ...`，退出码 **2** | 下载适用于本机操作系统和架构的版本（`advanced-wg version --json` 会显示 `os` 和 `arch`）。确实要降级或重装相同版本时，加 `--force`。`... is the installed binary itself; give the path of the new binary`（离线模式下为 `... is the binary that would be replaced ...`）：请给出新文件的路径，而不是已安装程序的路径。 |
+| `upgrade`：`upgrade replaces the installed binary and restarts the service: add --yes to confirm ...`，退出码 **2** | 标准输入不是终端（脚本、`ssh 主机 '命令'`），或使用了 `--json`：先用 `--dry-run` 检查，再加 `--yes`。 |
+| `upgrade`：`this service process is not the one the service manager runs (...)`、`systemd-run was not found ...` 或（Windows）`the service runs inside a job object that kills all its processes ...`，退出码 **2** | 辅助进程无法重启服务：服务是在前台手动启动的、Linux 没有使用 systemd，或者 Windows 服务所在的 Job 对象会结束辅助进程。停止服务（`advanced-wg service stop`、你的 init 系统，或对前台运行的服务按 Ctrl+C），再次运行 `advanced-wg upgrade 新程序`（[离线模式](#服务未运行时)；没有已安装的服务时它替换的是你正在运行的程序，所以请使用已安装的 `advanced-wg`），然后启动服务。 |
+| `upgrade`：`the running service is too old for a seamless upgrade (it has no upgrade route) ...`（退出码 **1**），或 `unknown command "upgrade"`（退出码 **2**） | 运行中的服务，或你运行的已安装程序，还没有升级命令。按报错打印的三步操作（`service stop`、`upgrade 新程序 --yes`、`service start`，用新程序执行），见[从没有 upgrade 命令的版本升级](#从没有-upgrade-命令的版本升级)。 |
+| `upgrade`（服务未运行）：`the service is installed, but the binary it runs cannot be determined (...)`，退出码 **1** | 无法读取 systemd 单元、launchd plist 或 Windows 服务配置，或其中没有程序路径。请手动替换程序，或用 `install` 重新安装。 |
+| `upgrade`：`an upgrade to X is already in progress (started ...)`，退出码 **8** | 等待它完成；`advanced-wg info` 会显示结果。中途中断的升级留下的标记，超过 2 分钟后会在服务下次启动时删除，最多阻止 10 分钟。 |
+| `Last upgrade: upgrade X -> Y failed: the service was stopped or restarted by someone else before the upgrade restart ...` | 升级受理之后、辅助进程重启服务之前，服务被（管理员或服务管理器）停止或重启了，因此辅助进程没有做任何操作。新程序已经安装，将从下次启动起运行，但未经检查：启动服务后请检查 `advanced-wg info` 和各个实例。 |
+| `info` / `service status` 中显示 `Last upgrade: upgrade X -> Y failed and was rolled back: <原因>`，或 `upgrade --wait` 以退出码 **1** 结束 | 新版本没有通过[健康检查](#健康检查与自动回滚)；旧版本已重新运行并接管了接口。原因就在这一行中；详细信息在 `<数据目录>/upgrade.log`（Linux 上还有 `journalctl -u 'advanced-wg-upgrade-*'`）和服务日志中，服务日志里也有新版本自己的启动错误。`instances not healthy: 名称: ...` 请看 `advanced-wg logs 名称`。在健康检查期间停止服务也会导致回滚。如果这一行还附有 `rollback problem: ...`，说明旧版本无法恢复或无法启动：请[手动回滚](#手动回滚)。`no upgrade result within 3m0s` 表示结果没有及时到达：稍后查看 `advanced-wg info` 和 `upgrade.log`。 |
 | `sudo: advanced-wg: command not found` | sudo 的 `secure_path` 不含 `/usr/local/bin`：改用 `/usr/local/bin/advanced-wg`，或安装时加 `--group`。 |
 | Windows：刚安装完找不到 `advanced-wg` | 重新打开终端；PATH 的修改只对新进程生效。 |
 
 ---
 
-## 14. 新安装的验证清单
+## 15. 新安装的验证清单
 
 供管理员在真实机器上测试新版本时使用。机器 A 为服务端，机器 B 为客户端；所有步骤都以管理员 / root 身份执行。
 
@@ -1478,6 +1738,14 @@ inbounds:
     - Linux：`sudo kill -9 $(systemctl show -p MainPID --value advanced-wg)`。xray 随之退出（Pdeathsig）；systemd 在 3 秒后重启服务。
     - macOS：`sudo kill -9 <pid>`（PID 可从 `sudo launchctl print system/com.alanwine.advanced-wg` 中查到）。launchd 会重启服务；残留的 xray 进程在服务启动时根据 PID 文件清理。
     - 然后：`advanced-wg service status` 显示服务重新运行，`advanced-wg instance list` 显示 `s1` / `c1` 在运行（它们都设置了自动启动），隧道正常。
-13. **卸载。** `advanced-wg uninstall`（保留数据）或 `advanced-wg uninstall --purge --yes`（删除数据目录和所有密钥）。确认服务和程序都已删除（Windows 上还有 PATH 条目）。
+13. **不中断隧道的升级。** 需要第二个版本的程序；同一版本的副本也可以，加 `--force`（相同版本）。Linux/macOS 上它的属主必须是 root：`sudo chown root: ./advanced-wg-new && sudo chmod 755 ./advanced-wg-new`。如果已安装的版本还没有 `upgrade` 命令，先完成[第一次升级](#从没有-upgrade-命令的版本升级)（`service stop`、`./advanced-wg-new upgrade ./advanced-wg-new --yes`、`service start`），并确认 `advanced-wg info` 显示新版本。先在 A 上做，再在 B 上做（步骤相同，角色互换：从 A 经 SSH 登录 B 的 VPN 地址）。准备一条不经过隧道的登录途径（服务商的控制台，或经公网地址的 SSH）。
+    - **流量。** 在 B 上保持 `ping 10.66.0.1`（Windows：`ping -t 10.66.0.1`）运行。从 B **经隧道**开两个 SSH 会话登录 A（`ssh admin@10.66.0.1`）；在第二个会话中运行 `while true; do date +%T.%N; sleep 0.2; done`（Windows PowerShell：`while ($true) { Get-Date -Format HH:mm:ss.fff; Start-Sleep -Milliseconds 200 }`）。
+    - **计划。** 在第一个 SSH 会话中执行 `advanced-wg upgrade ./advanced-wg-new --dry-run`。计划的运行中实例里有 `s1 (awg0)`，并列出本平台的辅助进程和重启步骤。
+    - **升级。** `advanced-wg upgrade ./advanced-wg-new --yes --wait`（相同版本时加 `--force`）。预期：最后输出 `upgrade <旧> -> <新> succeeded`；两个 SSH 会话都还在；时间戳循环一直在输出（两行之间的最大间隔：Xray 模式下远低于 1 秒，直连隧道没有间隔）；ping 最多丢一两个回复。
+    - **结果。** `advanced-wg info` 显示新版本和 `Last upgrade: ... succeeded`。服务日志中有 `upgrade handoff: kept WireGuard interface awg0 up` 和 `upgrade ... succeeded`；`advanced-wg logs s1` 中有 `took over WireGuard interface awg0 ... (configuration unchanged)`；`<数据目录>/upgrade.log` 记录了辅助进程的各个步骤（Linux 上还有 `journalctl -u 'advanced-wg-upgrade-*'`）。`wg show`（Windows：`Get-Service 'WireGuardTunnel$awg0'` 仍为 Running，没有被重装）显示较新的握手。
+    - **备份。** Linux/macOS：`/usr/local/bin/advanced-wg.old` 存在（旧版本）。Windows：`advanced-wg.exe.old` 已删除。`<数据目录>/run/upgrade.json` 已删除。
+    - **权限。** 以 `install --group` 组成员的身份、不用 sudo（Linux/macOS）执行 `advanced-wg upgrade ./advanced-wg-new --dry-run`，以退出码 7 失败；Windows 上在未提升权限的终端中执行同样如此。Linux/macOS：属主为普通用户的新文件（`sudo chown 1000 ./副本`）会以退出码 7 被拒绝。
+    - **回滚（可选）。** 使用一个无法通过健康检查的测试版本（例如服务启动后立即退出、但 `version --json` 仍然正常的版本），`advanced-wg upgrade ./broken --yes --wait` 约 30 秒后以退出码 1 结束；`advanced-wg info` 显示旧版本和 `failed and was rolled back: <原因>`；隧道仍然可用；`upgrade.log` 和服务日志中有原因。没有这样的版本时：用 `--yes`（不加 `--wait`）发起升级，几秒后——等 `upgrade.log` 中出现 `service restarted; checking its health`——在另一个会话中停止服务（`advanced-wg service stop`）；这会被视为失败，随后回滚并重启。（如果在辅助进程重启服务之前就停止了服务，辅助进程不做任何操作：`failed: the service was stopped or restarted by someone else ...`。）
+14. **卸载。** `advanced-wg uninstall`（保留数据）或 `advanced-wg uninstall --purge --yes`（删除数据目录和所有密钥）。确认服务和程序都已删除（Windows 上还有 PATH 条目）。
 
 欢迎反馈测试结果，尤其是 Linux 和 macOS，这两个平台尚未在真实系统上验证（见[测试状态](../README.zh-CN.md#测试状态)）。

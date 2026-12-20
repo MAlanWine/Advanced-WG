@@ -145,6 +145,7 @@ type NetNode struct {
 	AlterID       *int    `yaml:"alter_id,omitempty" json:"alter_id,omitempty"`
 	Flow          *string `yaml:"flow,omitempty" json:"flow,omitempty"`
 	Network       *string `yaml:"network,omitempty" json:"network,omitempty"`
+	HeaderType    *string `yaml:"header_type,omitempty" json:"header_type,omitempty"` // tcp: none | http (HTTP header obfuscation with host and path)
 	Security      *string `yaml:"security,omitempty" json:"security,omitempty"`
 	SNI           *string `yaml:"sni,omitempty" json:"sni,omitempty"`
 	ALPN          *string `yaml:"alpn,omitempty" json:"alpn,omitempty"`
@@ -154,7 +155,10 @@ type NetNode struct {
 	SpiderX       *string `yaml:"spider_x,omitempty" json:"spider_x,omitempty"`
 	Path          *string `yaml:"path,omitempty" json:"path,omitempty"`
 	Host          *string `yaml:"host,omitempty" json:"host,omitempty"`
-	AllowInsecure *bool   `yaml:"allow_insecure,omitempty" json:"allow_insecure,omitempty"`
+	PinCertSHA256 *string `yaml:"pin_cert_sha256,omitempty" json:"pin_cert_sha256,omitempty"` // tls: SHA-256 of the server certificate
+	// AllowInsecure is refused when true (Xray removed it; use pin_cert_sha256);
+	// false clears it on a node saved by an older version. Export never writes it.
+	AllowInsecure *bool `yaml:"allow_insecure,omitempty" json:"allow_insecure,omitempty"`
 }
 
 // ApplyOptions control Apply.

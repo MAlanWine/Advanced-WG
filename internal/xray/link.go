@@ -50,7 +50,9 @@ func shorten(s string, n int) string {
 	return s[:n] + "..."
 }
 
-// ParseLink parses one share link: vless:// vmess:// trojan:// ss:// socks:// http://
+// ParseLink parses one share link: vless:// vmess:// trojan:// ss:// socks://
+// http:// https://. A link asking to skip the certificate check sets
+// AllowInsecure; callers that store the node drop it with DropInsecure.
 func ParseLink(link string) (*config.Node, error) {
 	i := strings.Index(link, "://")
 	if i < 0 {
@@ -71,12 +73,27 @@ func ParseLink(link string) (*config.Node, error) {
 		n, err = parseSS(link[i+3:])
 	case "socks", "socks5":
 		n, err = parseAuthURL(link, "socks")
-	case "http", "https":
+	case "http":
 		n, err = parseAuthURL(link, "http")
+	case "https": // an HTTP proxy reached over TLS
+		n, err = parseAuthURL(link, "http")
+		if err == nil {
+			n.Security = "tls"
+			if u, perr := url.Parse(link); perr == nil {
+				q := u.Query()
+				n.SNI = first(q.Get("sni"), q.Get("peer")) // empty: xray uses the address
+				n.ALPN, n.Fingerprint = q.Get("alpn"), q.Get("fp")
+				n.AllowInsecure = isTrue(q.Get("allowInsecure")) || isTrue(q.Get("insecure"))
+				n.PinCertSHA256 = q.Get("pcs")
+			}
+		}
 	default:
 		return nil, fmt.Errorf(i18n.T("unsupported protocol %q", "不支持的协议 %q"), link[:i])
 	}
 	if err != nil {
+		return nil, err
+	}
+	if n.PinCertSHA256, err = NormalizeCertPin(n.PinCertSHA256); err != nil {
 		return nil, err
 	}
 	n.ID = config.NewID()
@@ -100,6 +117,11 @@ func parseURLStyle(link, proto string) (*config.Node, error) {
 	user := ""
 	if u.User != nil {
 		user = u.User.Username()
+		// a ':' in the user part (e.g. in a Trojan password) is not escaped
+		// by every client: url.Parse then splits it off as a "password"
+		if p, ok := u.User.Password(); ok {
+			user += ":" + p
+		}
 	}
 	if proto == "vless" {
 		n.UUID = user
@@ -110,6 +132,9 @@ func parseURLStyle(link, proto string) (*config.Node, error) {
 	n.Network = q.Get("type")
 	if n.Network == "" || n.Network == "raw" {
 		n.Network = "tcp"
+	}
+	if n.Network == "tcp" {
+		n.HeaderType = headerType(q.Get("headerType"))
 	}
 	n.Security = q.Get("security")
 	if n.Security == "" {
@@ -130,8 +155,27 @@ func parseURLStyle(link, proto string) (*config.Node, error) {
 	if n.Network == "grpc" {
 		n.Path = q.Get("serviceName")
 	}
-	n.AllowInsecure = q.Get("allowInsecure") == "1" || q.Get("insecure") == "1"
+	n.AllowInsecure = isTrue(q.Get("allowInsecure")) || isTrue(q.Get("insecure"))
+	n.PinCertSHA256 = q.Get("pcs")
 	return n, nil
+}
+
+// isTrue accepts the spellings of "true" found in share links.
+func isTrue(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// headerType normalizes a TCP header type from a link ("none" = "").
+func headerType(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "none" {
+		return ""
+	}
+	return s
 }
 
 func parseVmess(body string) (*config.Node, error) {
@@ -164,11 +208,17 @@ func parseVmess(body string) (*config.Node, error) {
 	if n.Network == "" || n.Network == "raw" {
 		n.Network = "tcp"
 	}
+	if n.Network == "tcp" { // with other transports "type" means something else (e.g. the gRPC mode)
+		n.HeaderType = headerType(str(m["type"]))
+	}
 	if str(m["tls"]) == "tls" {
 		n.Security = "tls"
 	} else {
 		n.Security = "none"
 	}
+	// not part of the v2rayN format, but written by several generators (and by ToLink)
+	n.AllowInsecure = isTrue(str(m["allowInsecure"])) || isTrue(str(m["skip-cert-verify"]))
+	n.PinCertSHA256 = str(m["pcs"])
 	return n, nil
 }
 
@@ -241,8 +291,13 @@ func parseAuthURL(link, proto string) (*config.Node, error) {
 	return n, nil
 }
 
-// ToLink exports a node as a share link.
-func ToLink(n *config.Node) string {
+// ToLink exports a node as a share link. It fails, rather than leave
+// something out, when the node uses settings its link format cannot carry
+// (e.g. TLS on a SOCKS node): such a link would describe a different node.
+func ToLink(n *config.Node) (string, error) {
+	if err := linkProblem(n); err != nil {
+		return "", err
+	}
 	hp := net.JoinHostPort(n.Address, strconv.Itoa(n.Port))
 	frag := ""
 	if n.Name != "" {
@@ -258,10 +313,14 @@ func ToLink(n *config.Node) string {
 			setIf(q, "flow", n.Flow)
 		}
 		q.Set("type", orDefault(n.Network, "tcp"))
+		if orDefault(n.Network, "tcp") == "tcp" && headerType(n.HeaderType) != "" {
+			q.Set("headerType", n.HeaderType)
+		}
 		q.Set("security", orDefault(n.Security, "none"))
 		setIf(q, "sni", n.SNI)
 		setIf(q, "fp", n.Fingerprint)
 		setIf(q, "alpn", n.ALPN)
+		setIf(q, "pcs", n.PinCertSHA256)
 		setIf(q, "pbk", n.PublicKey)
 		setIf(q, "sid", n.ShortID)
 		setIf(q, "spx", n.SpiderX)
@@ -271,22 +330,27 @@ func ToLink(n *config.Node) string {
 		} else {
 			setIf(q, "path", n.Path)
 		}
-		if n.AllowInsecure {
-			q.Set("allowInsecure", "1")
-		}
-		return n.Protocol + "://" + url.PathEscape(user) + "@" + hp + "?" + q.Encode() + frag
+		// ':' would split the user part into user name and password
+		return n.Protocol + "://" + strings.ReplaceAll(url.PathEscape(user), ":", "%3A") + "@" + hp + "?" + q.Encode() + frag, nil
 	case "vmess":
 		tls := ""
 		if n.Security == "tls" {
 			tls = "tls"
 		}
+		header := "none"
+		if orDefault(n.Network, "tcp") == "tcp" && headerType(n.HeaderType) != "" {
+			header = n.HeaderType
+		}
 		m := map[string]string{
 			"v": "2", "ps": n.Name, "add": n.Address, "port": strconv.Itoa(n.Port), "id": n.UUID,
 			"aid": strconv.Itoa(n.AlterID), "scy": orDefault(n.Method, "auto"), "net": orDefault(n.Network, "tcp"),
-			"type": "none", "host": n.Host, "path": n.Path, "tls": tls, "sni": n.SNI, "alpn": n.ALPN, "fp": n.Fingerprint,
+			"type": header, "host": n.Host, "path": n.Path, "tls": tls, "sni": n.SNI, "alpn": n.ALPN, "fp": n.Fingerprint,
+		}
+		if n.PinCertSHA256 != "" {
+			m["pcs"] = n.PinCertSHA256
 		}
 		b, _ := json.Marshal(m)
-		return "vmess://" + base64.StdEncoding.EncodeToString(b)
+		return "vmess://" + base64.StdEncoding.EncodeToString(b), nil
 	case "shadowsocks":
 		var ui string
 		if strings.HasPrefix(n.Method, "2022-") {
@@ -294,21 +358,73 @@ func ToLink(n *config.Node) string {
 		} else {
 			ui = base64.RawURLEncoding.EncodeToString([]byte(n.Method + ":" + n.Password))
 		}
-		return "ss://" + ui + "@" + hp + frag
+		return "ss://" + ui + "@" + hp + frag, nil
 	case "socks":
 		auth := ""
 		if n.Username != "" {
 			auth = base64.RawURLEncoding.EncodeToString([]byte(n.Username+":"+n.Password)) + "@"
 		}
-		return "socks://" + auth + hp + frag
+		return "socks://" + auth + hp + frag, nil
 	case "http":
 		auth := ""
 		if n.Username != "" {
 			auth = url.UserPassword(n.Username, n.Password).String() + "@"
 		}
-		return "http://" + auth + hp + frag
+		if n.Security == "tls" { // an HTTP proxy reached over TLS
+			q := url.Values{}
+			setIf(q, "sni", n.SNI)
+			setIf(q, "alpn", n.ALPN)
+			setIf(q, "fp", n.Fingerprint)
+			setIf(q, "pcs", n.PinCertSHA256)
+			query := ""
+			if len(q) > 0 {
+				query = "?" + q.Encode()
+			}
+			return "https://" + auth + hp + query + frag, nil
+		}
+		return "http://" + auth + hp + frag, nil
 	}
-	return ""
+	return "", fmt.Errorf(i18n.T("node %q: protocol %q has no share link format", "节点「%s」：协议「%s」没有分享链接格式"), n.Name, n.Protocol)
+}
+
+// linkProblem reports a setting of n that its share link format cannot carry.
+func linkProblem(n *config.Node) error {
+	if n.AllowInsecure {
+		return AllowInsecureError(n)
+	}
+	network, security := orDefault(n.Network, "tcp"), orDefault(n.Security, "none")
+	scheme := n.Protocol
+	var what string
+	switch n.Protocol {
+	case "vmess":
+		if security == "reality" {
+			what = "REALITY"
+		}
+	case "shadowsocks":
+		scheme = "ss"
+		switch {
+		case security != "none":
+			what = strings.ToUpper(security)
+		case network != "tcp":
+			what = fmt.Sprintf(i18n.T("the %s transport", "%s 传输"), network)
+		}
+	case "socks", "http":
+		switch {
+		case security == "reality", security == "tls" && n.Protocol == "socks":
+			what = strings.ToUpper(security)
+		case network != "tcp":
+			what = fmt.Sprintf(i18n.T("the %s transport", "%s 传输"), network)
+		case n.HeaderType != "" && n.HeaderType != "none":
+			what = fmt.Sprintf(i18n.T("the %s TCP header", "%s TCP 伪装"), n.HeaderType)
+		case n.Username == "" && n.Password != "":
+			what = i18n.T("a password without a user name", "没有用户名的密码")
+		}
+	}
+	if what == "" {
+		return nil
+	}
+	return fmt.Errorf(i18n.T("node %q uses %s, which %s:// links cannot express; export it with: advanced-wg export (network.yaml keeps every field)",
+		"节点「%s」使用了 %s，%s:// 链接无法表示；请改用 advanced-wg export 导出（network.yaml 保留所有字段）"), n.Name, what, scheme)
 }
 
 func setIf(q url.Values, k, v string) {

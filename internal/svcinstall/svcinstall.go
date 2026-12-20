@@ -896,3 +896,39 @@ func purgeDataDir(dir string, out io.Writer) error {
 	fmt.Fprintf(out, i18n.T("Deleted data directory %s\n", "已删除数据目录 %s\n"), dir)
 	return nil
 }
+
+// ExecFromUnit returns the program of a systemd unit's ExecStart= ("" if none).
+func ExecFromUnit(unit string) string {
+	for _, l := range strings.Split(unit, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "ExecStart="); ok {
+			if argv := systemdSplit(v); len(argv) > 0 {
+				return argv[0]
+			}
+		}
+	}
+	return ""
+}
+
+// ExecFromPlist returns ProgramArguments[0] of a launchd plist ("" if none).
+func ExecFromPlist(plist string) string {
+	i := strings.Index(plist, "<key>ProgramArguments</key>")
+	if i < 0 {
+		return ""
+	}
+	s := plist[i:]
+	if j := strings.Index(s, "</array>"); j >= 0 {
+		s = s[:j]
+	}
+	if m := plistStringRe.FindStringSubmatch(s); m != nil {
+		return xmlUnescape(m[1])
+	}
+	return ""
+}
+
+// ExecFromCommandLine returns the program of a Windows service command line.
+func ExecFromCommandLine(cmdline string) string {
+	if argv := winSplit(cmdline); len(argv) > 0 {
+		return argv[0]
+	}
+	return ""
+}

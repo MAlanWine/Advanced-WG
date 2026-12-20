@@ -30,7 +30,7 @@ func nodeName() string { return i18n.T("node name or ID", "节点名称或 ID") 
 // nodeFields are the node form fields (flag name -> config.Node field), 1:1 with the TUI form.
 func nodeFlags(f *flags) {
 	for _, n := range []string{"name", "protocol", "address", "uuid", "password", "username", "method", "flow",
-		"network", "security", "sni", "alpn", "fingerprint", "public-key", "short-id", "spider-x", "path", "host"} {
+		"network", "header-type", "security", "sni", "alpn", "fingerprint", "pin-cert-sha256", "public-key", "short-id", "spider-x", "path", "host"} {
 		f.str(n)
 	}
 	f.num("port")
@@ -42,8 +42,8 @@ func nodeFlags(f *flags) {
 func applyNodeFlags(f *flags, n *config.Node) bool {
 	strs := map[string]*string{
 		"name": &n.Name, "protocol": &n.Protocol, "address": &n.Address, "uuid": &n.UUID, "password": &n.Password,
-		"username": &n.Username, "method": &n.Method, "flow": &n.Flow, "network": &n.Network, "security": &n.Security,
-		"sni": &n.SNI, "alpn": &n.ALPN, "fingerprint": &n.Fingerprint, "public-key": &n.PublicKey, "short-id": &n.ShortID,
+		"username": &n.Username, "method": &n.Method, "flow": &n.Flow, "network": &n.Network, "header-type": &n.HeaderType, "security": &n.Security,
+		"sni": &n.SNI, "alpn": &n.ALPN, "fingerprint": &n.Fingerprint, "pin-cert-sha256": &n.PinCertSHA256, "public-key": &n.PublicKey, "short-id": &n.ShortID,
 		"spider-x": &n.SpiderX, "path": &n.Path, "host": &n.Host,
 	}
 	changed := false
@@ -68,6 +68,7 @@ func applyNodeFlags(f *flags, n *config.Node) bool {
 	if n.Protocol != "" {
 		n.Protocol = strings.ToLower(n.Protocol)
 	}
+	n.HeaderType = strings.ToLower(n.HeaderType)
 	return changed
 }
 
@@ -116,12 +117,13 @@ func (a *app) nodeImport(args []string) error {
 		return err
 	}
 	res, err := c.ImportNodes(a.ctx, text)
-	out := importOut{Added: []nodeOut{}, Errors: []string{}}
+	out := importOut{Added: []nodeOut{}, Errors: []string{}, Warnings: []string{}}
 	if res != nil {
 		for _, n := range res.Added {
 			out.Added = append(out.Added, toNode(n))
 		}
 		out.Errors = append(out.Errors, res.Errors...)
+		out.Warnings = append(out.Warnings, res.Warnings...)
 	}
 	if err != nil {
 		for _, e := range out.Errors {
@@ -134,6 +136,9 @@ func (a *app) nodeImport(args []string) error {
 	}
 	for _, e := range out.Errors {
 		a.warnf(i18n.T("skipped: %s", "已跳过：%s"), e)
+	}
+	for _, w := range out.Warnings {
+		a.warnf("%s", w)
 	}
 	a.printf(i18n.T("Imported %d node(s).\n", "已导入 %d 个节点。\n"), len(out.Added))
 	a.printNodes(res.Added)
@@ -288,6 +293,9 @@ func (a *app) nodeShow(args []string) error {
 		return err
 	}
 	if *js {
+		if n.AllowInsecure {
+			a.warnf("%s", xray.AllowInsecureError(n))
+		}
 		return a.printJSON(toNode(n))
 	}
 	a.printNode(n)
@@ -316,7 +324,10 @@ func (a *app) nodeLink(args []string) error {
 	if err != nil {
 		return err
 	}
-	l := xray.ToLink(n)
+	l, err := xray.ToLink(n)
+	if err != nil { // never print a link that leaves settings out
+		return ctl.Wrap(ctl.CodeUsage, err)
+	}
 	if *js {
 		return a.printJSON(linkOut{ID: n.ID, Name: n.Name, Link: l})
 	}

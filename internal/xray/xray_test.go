@@ -57,7 +57,7 @@ func TestRoundTrip(t *testing.T) {
 		{Name: "so", Protocol: "socks", Address: "so.com", Port: 1080, Username: "u", Password: "p", Network: "tcp", Security: "none"},
 	}
 	for _, n := range nodes {
-		link := ToLink(n)
+		link, _ := ToLink(n)
 		got, err := ParseLink(link)
 		if err != nil {
 			t.Fatalf("%s: %v", link, err)

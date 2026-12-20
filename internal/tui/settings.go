@@ -51,13 +51,26 @@ func settingsForm(a *App) *form {
 			T("How much xray writes to instance logs (applied to running instances automatically)", "xray 输出到实例日志的详细程度（自动应用到运行中的实例）")),
 	}
 	f.submit = func(a *App, f *form) (tea.Cmd, error) {
+		// Only what the user changed is sent: an untouched setting keeps its
+		// stored value (an empty log level or language stays empty instead of
+		// becoming the shown default), and a stored path that no longer exists
+		// does not make every other change fail with "file does not exist".
 		lang := f.choice("lang")
-		o := ctl.SettingsOptions{
-			XrayPath:     ctl.Ptr(f.str("xray")),
-			WGQuickPath:  ctl.Ptr(f.str("quick")),
-			WGPath:       ctl.Ptr(f.str("wg")),
-			XrayLogLevel: ctl.Ptr(f.choice("loglevel")),
-			Language:     ctl.Ptr(lang),
+		var o ctl.SettingsOptions
+		if f.get("xray").changed() {
+			o.XrayPath = ctl.Ptr(f.str("xray"))
+		}
+		if f.get("quick").changed() {
+			o.WGQuickPath = ctl.Ptr(f.str("quick"))
+		}
+		if f.get("wg").changed() {
+			o.WGPath = ctl.Ptr(f.str("wg"))
+		}
+		if f.get("loglevel").changed() {
+			o.XrayLogLevel = ctl.Ptr(f.choice("loglevel"))
+		}
+		if f.get("lang").changed() {
+			o.Language = ctl.Ptr(lang)
 		}
 		if err := a.call(func(ctx context.Context, c ctl.Controller) error {
 			_, err := c.UpdateSettings(ctx, o)

@@ -49,7 +49,13 @@ func applyInboundFlags(f *flags, p *config.InboundProfile) bool {
 	}
 	changed := false
 	for name, ptr := range strs {
-		if v := f.optS(name); v != nil {
+		v := f.optS(name)
+		if name == "cert-file" || name == "key-file" {
+			if pv, err := f.optPath(name); err == nil {
+				v = pv // read by the service and by xray: never relative
+			}
+		}
+		if v != nil {
 			*ptr = *v
 			changed = true
 		}

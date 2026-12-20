@@ -96,7 +96,7 @@ func stopService(s *mgr.Service, out io.Writer) error {
 			fmt.Fprintf(out, i18n.T("Stopped service %s\n", "已停止服务 %s\n"), s.Name)
 			return nil
 		}
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	return ctl.Errorf(ctl.CodeGeneral, i18n.T("service %s did not stop in time", "服务 %s 未能及时停止"), s.Name)
 }
@@ -126,7 +126,7 @@ func startService(s *mgr.Service) error {
 				"service %s stopped right after starting (exit code %d); see service.log in the data directory",
 				"服务 %s 启动后立即停止（退出码 %d）；请查看数据目录中的 service.log"), s.Name, st.ServiceSpecificExitCode)
 		}
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	return ctl.Errorf(ctl.CodeGeneral, i18n.T("service %s did not start in time", "服务 %s 未能及时启动"), s.Name)
 }
@@ -429,3 +429,44 @@ func statusPlatform() (*State, error) {
 	}
 	return &State{Installed: true, Running: st.State == svc.Running, Detail: stateName(st.State)}, nil
 }
+
+// ManagedPID returns the PID of the installed service's process as the
+// service control manager knows it (0 if it is not running).
+func ManagedPID() (int, error) {
+	s, closer, err := openService(windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return 0, err
+	}
+	defer closer()
+	st, err := s.Query()
+	if err != nil {
+		return 0, err
+	}
+	return int(st.ProcessId), nil
+}
+
+// InstalledBinary returns the binary the installed service runs
+// (installed false if the service is not installed).
+func InstalledBinary() (path string, installed bool, err error) {
+	s, closer, err := openService(windows.SERVICE_QUERY_CONFIG)
+	if ctl.CodeOf(err) == ctl.CodeNotFound {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", true, err
+	}
+	defer closer()
+	cfg, err := s.Config()
+	if err != nil {
+		return "", true, err
+	}
+	if p := ExecFromCommandLine(cfg.BinaryPathName); p != "" {
+		return p, true, nil
+	}
+	return "", true, fmt.Errorf("service %s: no program in %q", ServiceName, cfg.BinaryPathName)
+}
+
+// RestartForUpgrade restarts the installed service for `advanced-wg
+// upgrade`: an SCM stop (the service gets its stop request and has up to
+// its wait hint for the upgrade shutdown), then a start.
+func RestartForUpgrade() error { return Control("restart") }

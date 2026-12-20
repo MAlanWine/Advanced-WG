@@ -85,8 +85,13 @@ func (a *app) settingsSet(args []string) error {
 	if _, err := f.parseNone(args); err != nil {
 		return err
 	}
-	o := ctl.SettingsOptions{XrayPath: f.optS("xray-path"), WGQuickPath: f.optS("wg-quick-path"), WGPath: f.optS("wg-path"),
-		XrayLogLevel: f.optS("xray-log-level"), Language: f.optS("lang")}
+	o := ctl.SettingsOptions{XrayLogLevel: f.optS("xray-log-level"), Language: f.optS("lang")}
+	for name, p := range map[string]**string{"xray-path": &o.XrayPath, "wg-quick-path": &o.WGQuickPath, "wg-path": &o.WGPath} {
+		var err error
+		if *p, err = f.optPath(name); err != nil {
+			return err
+		}
+	}
 	if o == (ctl.SettingsOptions{}) {
 		return usageMsg(i18n.T("nothing to change: give at least one option", "没有要修改的内容：请至少指定一个参数"))
 	}

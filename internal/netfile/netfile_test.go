@@ -219,3 +219,43 @@ servers:
 		t.Fatalf("unknown inbound field: %v", err)
 	}
 }
+
+// TestRelativePathsFromFile: relative file paths in the file (settings paths,
+// certificate and key files of server inbounds) are relative to the file,
+// like token_file, not to whatever directory the file is applied from.
+func TestRelativePathsFromFile(t *testing.T) {
+	dir := t.TempDir()
+	src := `settings:
+  xray_path: bin/xray
+  wg_quick_path: ""
+  wg_path: /usr/bin/wg
+inbounds:
+  - name: tls
+    protocol: trojan
+    cert_file: certs/c.pem
+    key_file: certs/k.pem
+servers:
+  - name: s
+    xray:
+      inbound_copy:
+        cert_file: ./c2.pem
+        key_file: /etc/k2.pem
+`
+	n, err := Parse([]byte(src), dir, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := func(got *string, w string) {
+		t.Helper()
+		if got == nil || *got != w {
+			t.Errorf("got %v, want %q", got, w)
+		}
+	}
+	want(n.Settings.XrayPath, filepath.Join(dir, "bin", "xray"))
+	want(n.Settings.WGQuickPath, "")
+	want(n.Settings.WGPath, "/usr/bin/wg")
+	want(n.Inbounds[0].CertFile, filepath.Join(dir, "certs", "c.pem"))
+	want(n.Inbounds[0].KeyFile, filepath.Join(dir, "certs", "k.pem"))
+	want(n.Servers[0].Xray.InboundCopy.CertFile, filepath.Join(dir, "c2.pem"))
+	want(n.Servers[0].Xray.InboundCopy.KeyFile, "/etc/k2.pem")
+}

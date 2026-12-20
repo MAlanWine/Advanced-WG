@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -49,7 +50,16 @@ func childEnv() []string {
 	return append(env, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 }
 
-func prepareCmd(*exec.Cmd) {}
+// prepareCmd: on macOS the tools (and the wireguard-go that wg-quick starts,
+// which daemonizes and keeps the process group) run in their own process
+// group. launchd kills the job's process group when the service exits; this
+// way the interfaces survive the service process, so that an upgrade can
+// hand them over to the new one (a normal stop brings them down itself).
+func prepareCmd(cmd *exec.Cmd) {
+	if runtime.GOOS == "darwin" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+}
 
 // realName: on macOS wg-quick uses utunN; the real name is in /var/run/wireguard/<iface>.name.
 func (m *Manager) realName(iface string) string {

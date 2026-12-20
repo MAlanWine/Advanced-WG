@@ -333,3 +333,37 @@ func TestControlAndStatus(t *testing.T) {
 	}
 	t.Logf("status: %+v", st)
 }
+
+// The offline upgrade finds the installed binary in what install wrote.
+func TestExecFromInstalledConfig(t *testing.T) {
+	i18n.SetLang("en")
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		for _, c := range goldenCases[goos] {
+			p, err := BuildPlan(goos, c.o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			switch goos {
+			case "linux":
+				got = ExecFromUnit(p.Files[0].Content)
+			case "darwin":
+				got = ExecFromPlist(p.Files[0].Content)
+			case "windows":
+				got = ExecFromCommandLine(p.CommandLine)
+			}
+			if got != p.BinaryTarget {
+				t.Errorf("%s/%s: %q, want %q", goos, c.name, got, p.BinaryTarget)
+			}
+		}
+	}
+	if ExecFromCommandLine(`"C:\Program Files\X\a b.exe" --data "D:\x y" service`) != `C:\Program Files\X\a b.exe` {
+		t.Error("quoted Windows path")
+	}
+	if ExecFromUnit("[Service]\nExecStart=\"/opt/a b/advanced-wg\" service\n") != "/opt/a b/advanced-wg" {
+		t.Error("quoted unit path")
+	}
+	if ExecFromUnit("[Unit]\n") != "" || ExecFromPlist("<plist/>") != "" {
+		t.Error("missing program")
+	}
+}

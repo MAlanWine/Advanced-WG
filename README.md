@@ -107,6 +107,8 @@ sudo advanced-wg node import --link 'vless://...'      # optional relay node
 sudo advanced-wg client set c1 --chain hop1
 ```
 
+**7. Later - upgrading:** `sudo advanced-wg upgrade ./advanced-wg-new` replaces the binary and restarts the service while the WireGuard interfaces stay up, so even an SSH session through the tunnel keeps running (Linux/macOS: the new file must belong to root); see [Upgrading](docs/USAGE.md#10-upgrading).
+
 On Windows run the same commands without `sudo` in an elevated terminal. **Or just run `advanced-wg`** without arguments for the terminal UI, which does all of the above interactively.
 
 ## Documentation
@@ -122,11 +124,12 @@ The detailed guide is **[docs/USAGE.md](docs/USAGE.md)** ([简体中文](docs/US
 7. [Tutorial E](docs/USAGE.md#7-tutorial-e---declarative-configuration-with-apply-and-export) - declarative configuration with apply and export
 8. [Using the terminal UI](docs/USAGE.md#8-using-the-terminal-ui) - screens and keys
 9. [Operations](docs/USAGE.md#9-operations) - logs, status and sync fields, auto-start, restarts, file locations
-10. [Command-line reference](docs/USAGE.md#10-command-line-reference) - all commands and flags, environment, exit codes, JSON output
-11. [network.yaml reference](docs/USAGE.md#11-networkyaml-reference)
-12. [Internals](docs/USAGE.md#12-internals-hot-updates-process-supervision-security) - hot updates, process supervision, security model
-13. [Troubleshooting](docs/USAGE.md#13-troubleshooting)
-14. [Verifying a new installation](docs/USAGE.md#14-verifying-a-new-installation) - checklist for administrators
+10. [Upgrading](docs/USAGE.md#10-upgrading) - `advanced-wg upgrade`: how the handoff works, per-platform behaviour, health check and rollback, upgrading over SSH through the tunnel
+11. [Command-line reference](docs/USAGE.md#11-command-line-reference) - all commands and flags, environment, exit codes, JSON output
+12. [network.yaml reference](docs/USAGE.md#12-networkyaml-reference)
+13. [Internals](docs/USAGE.md#13-internals-hot-updates-process-supervision-security) - hot updates, process supervision, security model
+14. [Troubleshooting](docs/USAGE.md#14-troubleshooting)
+15. [Verifying a new installation](docs/USAGE.md#15-verifying-a-new-installation) - checklist for administrators
 
 `advanced-wg help [command]` prints the built-in help. A commented `network.yaml` example is in [examples/network.yaml](examples/network.yaml).
 
@@ -154,7 +157,7 @@ Full details: [Security model](docs/USAGE.md#security-model).
 
 Covered by automated tests: the `state.json` file lock across processes; join URL parsing and formatting; exit codes; `apply` / `export` round trips; the control API end to end with the command line (with a fake WireGuard backend), including the permission-denied path; `install --dry-run` snapshots for Linux, macOS and Windows; hot updates with a real xray binary (chain switch under traffic, fallback after a failure, kill and restart, drift repair).
 
-**Not verified on real systems yet:** real service installation and real WireGuard interfaces (they need administrator rights); wgctrl against real interfaces; macOS and Linux at all (these builds are only cross-compiled so far). The [verification checklist](docs/USAGE.md#14-verifying-a-new-installation) describes how to test a new installation.
+**Not verified on real systems yet:** real service installation and real WireGuard interfaces (they need administrator rights); wgctrl against real interfaces; macOS and Linux at all (these builds are only cross-compiled so far). The [verification checklist](docs/USAGE.md#15-verifying-a-new-installation) describes how to test a new installation.
 
 ## Build and test
 

@@ -21,6 +21,7 @@ import (
 
 	"advancedwg/internal/config"
 	"advancedwg/internal/ctl"
+	"advancedwg/internal/fwcheck"
 	"advancedwg/internal/i18n"
 	"advancedwg/internal/lockfile"
 	"advancedwg/internal/logbuf"
@@ -69,6 +70,10 @@ type Options struct {
 	Debounce time.Duration
 	// XrayAPI overrides the xray API client (tests inject failures with it).
 	XrayAPI func(bin string, port int) XrayAPI
+	// Firewall runs the read-only forwarding check of servers (see
+	// ForwardCheck) through a fake system (tests; then on every OS). nil:
+	// the real system on Linux when WG is nil too, else no check at all.
+	Firewall fwcheck.Runner
 }
 
 // Engine is the runtime engine.
@@ -85,6 +90,11 @@ type Engine struct {
 	runLock *lockfile.Lock
 	quit    chan struct{}
 	closed  bool
+	// adopt: instances to take over from a previous service process
+	// (upgrade handoff), set by CleanupOrphansKeep, consumed by StartAdopted.
+	adopt map[string]HandoffInstance
+	// fw caches the forwarding check per running server (forward.go).
+	fw map[string]*fwEntry
 }
 
 var _ ctl.Controller = (*Engine)(nil)
@@ -323,6 +333,7 @@ func (e *Engine) Info(ctx context.Context) (*ctl.Info, error) {
 			in.XrayVersion = v
 		}
 	}
+	in.ForwardChecks = e.forwardChecks(ctx)
 	return in, nil
 }
 
@@ -507,6 +518,9 @@ func (e *Engine) WaitSynced(ctx context.Context, ref string) (*ctl.Status, error
 			failed := rt.attemptedGen >= in.Generation && rt.lastErr != ""
 			rt.mu.Unlock()
 			if failed {
+				// the attempt finished after st was taken (with an error, or
+				// applied with a note): report the state that goes with it
+				st = e.status(in)
 				return &st, nil
 			}
 		}

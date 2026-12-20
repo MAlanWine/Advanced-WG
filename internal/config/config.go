@@ -185,28 +185,35 @@ type Instance struct {
 
 // Node is an outbound entry in the Xray node library.
 type Node struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Protocol      string `json:"protocol"` // vless vmess trojan shadowsocks socks http
-	Address       string `json:"address"`
-	Port          int    `json:"port"`
-	UUID          string `json:"uuid,omitempty"`
-	Password      string `json:"password,omitempty"`
-	Username      string `json:"username,omitempty"`
-	Method        string `json:"method,omitempty"` // shadowsocks cipher / vmess security
-	AlterID       int    `json:"alter_id,omitempty"`
-	Flow          string `json:"flow,omitempty"`
-	Network       string `json:"network,omitempty"`  // tcp ws grpc httpupgrade xhttp
-	Security      string `json:"security,omitempty"` // none tls reality
-	SNI           string `json:"sni,omitempty"`
-	ALPN          string `json:"alpn,omitempty"`
-	Fingerprint   string `json:"fingerprint,omitempty"`
-	PublicKey     string `json:"public_key,omitempty"`
-	ShortID       string `json:"short_id,omitempty"`
-	SpiderX       string `json:"spider_x,omitempty"`
-	Path          string `json:"path,omitempty"` // ws/httpupgrade/xhttp path, or gRPC serviceName
-	Host          string `json:"host,omitempty"`
-	AllowInsecure bool   `json:"allow_insecure,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Protocol    string `json:"protocol"` // vless vmess trojan shadowsocks socks http
+	Address     string `json:"address"`
+	Port        int    `json:"port"`
+	UUID        string `json:"uuid,omitempty"`
+	Password    string `json:"password,omitempty"`
+	Username    string `json:"username,omitempty"`
+	Method      string `json:"method,omitempty"` // shadowsocks cipher / vmess security
+	AlterID     int    `json:"alter_id,omitempty"`
+	Flow        string `json:"flow,omitempty"`
+	Network     string `json:"network,omitempty"`     // tcp ws grpc httpupgrade xhttp
+	HeaderType  string `json:"header_type,omitempty"` // tcp header obfuscation: "" (= none), none, http (Host and Path are the request's)
+	Security    string `json:"security,omitempty"`    // none tls reality
+	SNI         string `json:"sni,omitempty"`
+	ALPN        string `json:"alpn,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	PublicKey   string `json:"public_key,omitempty"`
+	ShortID     string `json:"short_id,omitempty"`
+	SpiderX     string `json:"spider_x,omitempty"`
+	Path        string `json:"path,omitempty"` // ws/httpupgrade/xhttp path, or gRPC serviceName
+	Host        string `json:"host,omitempty"`
+	// PinCertSHA256 pins the server certificate (tls): hex SHA-256 of the
+	// certificate, as Xray's pinnedPeerCertSha256 expects.
+	PinCertSHA256 string `json:"pin_cert_sha256,omitempty"`
+	// AllowInsecure is only read from state written by older versions: Xray
+	// removed allowInsecure, so nothing sets it any more and a node that
+	// still has it is refused with an explanation (see PinCertSHA256).
+	AllowInsecure bool `json:"allow_insecure,omitempty"`
 }
 
 // Settings are global settings.

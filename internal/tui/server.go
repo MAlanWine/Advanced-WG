@@ -35,6 +35,34 @@ func statsCmd(a *App, id string) tea.Cmd {
 	}
 }
 
+// forwardMsg carries the forwarding check of a running server (nil: does not
+// apply, e.g. not Linux, or an older service).
+type forwardMsg struct {
+	id      string
+	fc      *ctl.ForwardCheck
+	refresh bool
+}
+
+// forwardAsk is how often the page asks for the (cached) forwarding check;
+// the engine itself runs the check at most once a minute unless refreshed.
+const forwardAsk = 60 * time.Second
+
+func forwardCmd(a *App, id string, refresh bool) tea.Cmd {
+	if !a.running(id) || a.ctl == nil {
+		return nil
+	}
+	c := a.ctl
+	return func() tea.Msg {
+		ctx, cancel := ctxTimeout(30 * time.Second)
+		defer cancel()
+		fc, err := c.ForwardCheck(ctx, id, refresh)
+		if err != nil {
+			fc = nil // optional information: show nothing
+		}
+		return forwardMsg{id: id, fc: fc, refresh: refresh}
+	}
+}
+
 // ---------------------------------------------------------------- server detail
 
 type serverScreen struct {
@@ -42,6 +70,10 @@ type serverScreen struct {
 	cursor int
 	stats  map[string]wg.PeerStatus
 	notice string // e.g. "clients must fetch again" after an edit (until the page is left)
+
+	fw      *ctl.ForwardCheck // last forwarding check (running server on Linux)
+	fwAsked time.Time         // when it was last requested
+	fwRun   bool              // the server was running at that request
 }
 
 func (s *serverScreen) Title() string { return T("Server", "服务端") }
@@ -49,10 +81,21 @@ func (s *serverScreen) Title() string { return T("Server", "服务端") }
 func (s *serverScreen) Help() string {
 	return keys("s", T("start/stop", "启动/停止"), "e", T("edit", "编辑"), "i", T("join info", "接入信息"),
 		"t", T("new token", "重置令牌"), "up/down", T("select client", "选择客户端"), "x", T("remove client", "移除客户端"),
-		"l", T("log", "日志"), "esc", T("back", "返回"))
+		"f", T("check forwarding", "检查转发"), "l", T("log", "日志"), "esc", T("back", "返回"))
 }
 
-func (s *serverScreen) Init(a *App) tea.Cmd { return statsCmd(a, s.id) }
+func (s *serverScreen) Init(a *App) tea.Cmd {
+	return tea.Batch(statsCmd(a, s.id), s.askForward(a, false))
+}
+
+// askForward requests the forwarding check (refresh: run it again now).
+func (s *serverScreen) askForward(a *App, refresh bool) tea.Cmd {
+	cmd := forwardCmd(a, s.id, refresh)
+	if cmd != nil {
+		s.fwAsked, s.fwRun = time.Now(), true
+	}
+	return cmd
+}
 
 func (s *serverScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 	inst, ok := a.instance(s.id)
@@ -63,12 +106,28 @@ func (s *serverScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 	switch m := msg.(type) {
 	case tickMsg:
 		if !a.running(s.id) {
-			s.stats = nil
+			s.stats, s.fw, s.fwRun = nil, nil, false
+			return statsCmd(a, s.id)
+		}
+		if !s.fwRun || time.Since(s.fwAsked) >= forwardAsk {
+			return tea.Batch(statsCmd(a, s.id), s.askForward(a, false))
 		}
 		return statsCmd(a, s.id)
 	case statsMsg:
 		if m.id == s.id {
 			s.stats = m.stats
+		}
+	case forwardMsg:
+		if m.id == s.id {
+			s.fw = m.fc
+			if m.refresh {
+				if m.fc == nil {
+					a.Flash(T("the forwarding check is only available for a running server on Linux",
+						"转发检查仅适用于 Linux 上运行中的服务端"))
+				} else {
+					a.Flash(T("forwarding checked", "转发检查已完成"))
+				}
+			}
 		}
 	case tea.KeyMsg:
 		peers := inst.Server.Peers
@@ -77,6 +136,13 @@ func (s *serverScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 			a.Pop()
 		case "s":
 			return toggleInstance(a, inst)
+		case "f":
+			if cmd := s.askForward(a, true); cmd != nil {
+				a.Flash(T("checking forwarding ..", "正在检查转发 .."))
+				return cmd
+			}
+			a.Flash(T("the forwarding check is only available for a running server on Linux",
+				"转发检查仅适用于 Linux 上运行中的服务端"))
 		case "e":
 			return a.Push(serverForm(a, inst))
 		case "l":
@@ -195,7 +261,30 @@ func (s *serverScreen) View(a *App) string {
 		[2]string{T("WG public key", "WG 公钥"), sc.PublicKey},
 		[2]string{T("Auto-start", "自动启动"), yesNo(inst.AutoStart)},
 	)
+	fw := s.fw
+	if fw != nil && !a.running(s.id) {
+		fw = nil
+	}
+	if fw != nil {
+		v := sOK.Render(fmt.Sprintf(T("ok (checked %s)", "正常 (检查于 %s)"), fw.CheckedAt.Local().Format("15:04:05")))
+		if n := len(fw.Findings); n > 0 {
+			v = sWarn.Render(fmt.Sprintf(T("%d problem(s), see below (f: check again)", "%d 个问题, 见下文 (f: 重新检查)"), n))
+		}
+		rows = append(rows, [2]string{T("Forwarding", "转发检查"), v})
+	}
 	b.WriteString(kvBlock(rows))
+	if fw != nil {
+		for _, f := range fw.Findings {
+			b.WriteString("\n")
+			for i, l := range strings.Split(wrap(f.Text, a.w-8), "\n") {
+				prefix := "     "
+				if i == 0 {
+					prefix = "   ! "
+				}
+				b.WriteString("\n" + prefix + sWarn.Render(l))
+			}
+		}
+	}
 	b.WriteString("\n\n  " + section(fmt.Sprintf(T("Clients (%d)", "客户端 (%d)"), len(sc.Peers))) + "\n")
 	if len(sc.Peers) == 0 {
 		b.WriteString(sDim.Render(T("     No clients yet. Press i for the join info, then create a client instance on the other machine.",

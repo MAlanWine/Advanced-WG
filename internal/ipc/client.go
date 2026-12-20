@@ -227,6 +227,20 @@ func (c *Client) RemovePeer(ctx context.Context, ref, peer string) (*config.Peer
 	return &v, nil
 }
 
+// ForwardCheck implements ctl.Controller. A service older than this route
+// answers with an error, which callers treat as "nothing to show".
+func (c *Client) ForwardCheck(ctx context.Context, ref string, refresh bool) (*ctl.ForwardCheck, error) {
+	p := "/v1/instances/" + esc(ref) + "/forwarding"
+	if refresh {
+		p += "?refresh=1"
+	}
+	var v *ctl.ForwardCheck
+	if err := c.call(ctx, "GET", p, nil, &v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
 // RegenerateToken implements ctl.Controller.
 func (c *Client) RegenerateToken(ctx context.Context, ref string) (string, error) {
 	var v struct {
@@ -377,6 +391,15 @@ func (c *Client) Export(ctx context.Context, includeSecrets bool) (*ctl.Network,
 		q = "?secrets=1"
 	}
 	if err := c.call(ctx, "GET", "/v1/export"+q, nil, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// Upgrade implements ctl.Controller.
+func (c *Client) Upgrade(ctx context.Context, r ctl.UpgradeRequest) (*ctl.UpgradePlan, error) {
+	var v ctl.UpgradePlan
+	if err := c.call(ctx, "POST", "/v1/upgrade", r, &v); err != nil {
 		return nil, err
 	}
 	return &v, nil

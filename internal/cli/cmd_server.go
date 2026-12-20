@@ -154,7 +154,7 @@ func (a *app) serverCreate(args []string) error {
 				return a.printJSON(mutationOut{Instance: toInstance(v, true, nil), Created: ctl.Ptr(false)})
 			}
 			a.printf(i18n.T("Server %s already exists.\n", "服务端 %s 已存在。\n"), v.Instance.Name)
-			a.printServer(v)
+			a.printServer(v, nil)
 			return nil
 		}
 	}
@@ -171,7 +171,7 @@ func (a *app) serverCreate(args []string) error {
 	if c.Mode() == ctl.ModeOffline {
 		a.printApply(c, nil)
 	}
-	a.printServer(v)
+	a.printServer(v, nil)
 	return nil
 }
 
@@ -268,10 +268,17 @@ func (a *app) serverShow(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *js {
-		return a.printJSON(toInstance(v, true, nil))
+	var fc *ctl.ForwardCheck
+	if v.Status.Running {
+		// optional: an older service, or a failure, just shows nothing
+		fc, _ = c.ForwardCheck(a.ctx, v.Instance.ID, false)
 	}
-	a.printServer(v)
+	if *js {
+		o := toInstance(v, true, nil)
+		o.ForwardingCheck = fc
+		return a.printJSON(o)
+	}
+	a.printServer(v, fc)
 	return nil
 }
 

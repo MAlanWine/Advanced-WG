@@ -1,0 +1,66 @@
+######## case: service running, two instances
+== Upgrade plan (linux) ==
+Installed binary:    /usr/local/bin/advanced-wg  (0.4.0)
+New binary:          /home/admin/advanced-wg-0.5.0  (0.5.0, linux/amd64)
+Backup:              /usr/local/bin/advanced-wg.old
+Running instances:   hq (awg0), branch (awg1)
+
+Steps:
+   1. Check the new binary: copy it to /usr/local/bin/.advanced-wg.upgrade-XXXXXXXXXXXX and run `version --json` (version, linux/amd64, handoff support)
+   2. Keep the current binary as /usr/local/bin/advanced-wg.old (hard link, or a copy)
+   3. Rename the checked copy over /usr/local/bin/advanced-wg (file and directory synced)
+   4. Write the handoff marker /var/lib/advanced-wg/run/upgrade.json (versions, backup, old service boot ID, running instances with their WireGuard config hashes)
+   5. Start the helper in its own transient systemd unit (outside the service's cgroup): $ systemd-run --unit advanced-wg-upgrade-1767225600 --collect --quiet '--description=Advanced-WG upgrade helper' /usr/local/bin/advanced-wg upgrade-helper --data /var/lib/advanced-wg --socket /run/advanced-wg/control.sock
+   6. Helper: $ systemctl restart advanced-wg
+   7. Old service: stops the control endpoint, the config services and xray; the WireGuard interfaces awg0, awg1 stay up
+   8. New service: takes awg0, awg1 over (unchanged configuration: not rebuilt; changed: rebuilt) and starts xray again right away
+   9. Helper: health check within 30s: the control endpoint answers, version 0.5.0, every instance that was running and in sync is so again (instances already out of sync before only warn)
+  10. On failure: restore /usr/local/bin/advanced-wg.old, restart once more (never a second rollback); the reason goes to /var/lib/advanced-wg/run/upgrade-result.json and the service log
+  11. On success: remove the marker; /usr/local/bin/advanced-wg.old is kept for a manual rollback
+
+Notes:
+  - Kernel WireGuard interfaces stay up. A userspace wireguard-go (no kernel module) runs in the service's cgroup and stops with it: such an interface is rebuilt.
+  - This command returns as soon as the service accepted the upgrade; the rest runs in the service and the helper, so a lost SSH session does not stop it.
+  - Check the result in about 30 seconds: advanced-wg info (or: advanced-wg service status).
+  - If the service is stopped or restarted by someone else before the helper restarts it, the helper does nothing (the new binary runs from the next start, unchecked); stopping it during the health check counts as a failure and is rolled back.
+
+######## case: service running, no instances, forced downgrade, 45s health check
+== Upgrade plan (linux) ==
+Installed binary:    /usr/local/bin/advanced-wg  (0.4.0)
+New binary:          /home/admin/advanced-wg-0.5.0  (0.3.9, linux/amd64)
+Backup:              /usr/local/bin/advanced-wg.old
+Running instances:   none
+
+Steps:
+   1. Check the new binary: copy it to /usr/local/bin/.advanced-wg.upgrade-XXXXXXXXXXXX and run `version --json` (version, linux/amd64, handoff support)
+   2. Keep the current binary as /usr/local/bin/advanced-wg.old (hard link, or a copy)
+   3. Rename the checked copy over /usr/local/bin/advanced-wg (file and directory synced)
+   4. Write the handoff marker /var/lib/advanced-wg/run/upgrade.json (versions, backup, old service boot ID, running instances with their WireGuard config hashes)
+   5. Start the helper in its own transient systemd unit (outside the service's cgroup): $ systemd-run --unit advanced-wg-upgrade-1767225600 --collect --quiet '--description=Advanced-WG upgrade helper' /usr/local/bin/advanced-wg upgrade-helper --data /var/lib/advanced-wg --socket /run/advanced-wg/control.sock
+   6. Helper: $ systemctl restart advanced-wg
+   7. Old service stops; new service starts (no instance is running, nothing to hand over)
+   8. Helper: health check within 45s: the control endpoint answers, version 0.3.9, every instance that was running and in sync is so again (instances already out of sync before only warn)
+   9. On failure: restore /usr/local/bin/advanced-wg.old, restart once more (never a second rollback); the reason goes to /var/lib/advanced-wg/run/upgrade-result.json and the service log
+  10. On success: remove the marker; /usr/local/bin/advanced-wg.old is kept for a manual rollback
+
+Notes:
+  - This command returns as soon as the service accepted the upgrade; the rest runs in the service and the helper, so a lost SSH session does not stop it.
+  - Check the result in about 30 seconds: advanced-wg info (or: advanced-wg service status).
+  - If the service is stopped or restarted by someone else before the helper restarts it, the helper does nothing (the new binary runs from the next start, unchecked); stopping it during the health check counts as a failure and is rolled back.
+  - --force: this is a downgrade.
+
+######## case: service not running (offline replace)
+== Upgrade plan, service not running (linux) ==
+Installed binary:    /usr/local/bin/advanced-wg  (0.4.0)
+New binary:          /home/admin/advanced-wg-0.5.0  (0.5.0, linux/amd64)
+Backup:              /usr/local/bin/advanced-wg.old
+
+Steps:
+   1. Check the new binary: copy it to /usr/local/bin/.advanced-wg.upgrade-XXXXXXXXXXXX and run `version --json` (version, linux/amd64, handoff support)
+   2. Keep the current binary as /usr/local/bin/advanced-wg.old (hard link, or a copy)
+   3. Rename the checked copy over /usr/local/bin/advanced-wg (file and directory synced)
+
+Notes:
+  - The service is not running: only the file is replaced. Start the service afterwards (advanced-wg service start).
+  - /usr/local/bin/advanced-wg.old is kept for a manual rollback.
+

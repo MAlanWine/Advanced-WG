@@ -79,6 +79,8 @@ type serviceStatusOut struct {
 	Version   string `json:"version,omitempty"`
 	DataDir   string `json:"data_dir,omitempty"`
 	Instances int    `json:"running_instances"`
+	// LastUpgrade is the outcome of the last `advanced-wg upgrade` (access ok only).
+	LastUpgrade *ctl.UpgradeResult `json:"last_upgrade,omitempty"`
 }
 
 func (a *app) serviceStatus(args []string) error {
@@ -102,6 +104,7 @@ func (a *app) serviceStatus(args []string) error {
 		out.Reachable, out.Access = true, "ok"
 		if info, err := c.Info(a.ctx); err == nil {
 			out.Version, out.DataDir, out.Instances = info.Version, info.DataDir, info.Running
+			out.LastUpgrade = info.LastUpgrade
 		}
 		out.Running = true
 		c.Close()
@@ -123,6 +126,9 @@ func (a *app) serviceStatus(args []string) error {
 		row(i18n.T("Version:", "版本："), out.Version)
 		row(i18n.T("Data directory:", "数据目录："), out.DataDir)
 		row(i18n.T("Running instances:", "运行中的实例："), strconv.Itoa(out.Instances))
+		if out.LastUpgrade != nil {
+			row(i18n.T("Last upgrade:", "上次升级："), upgradeResultText(out.LastUpgrade))
+		}
 	case "denied":
 		row(i18n.T("Access:", "访问："), i18n.T("permission denied (run as Administrator/root)", "权限不足（请以管理员/root 运行）"))
 	default:

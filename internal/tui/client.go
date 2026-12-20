@@ -340,7 +340,11 @@ func clientForm(a *App, existing *config.Instance) *form {
 		}
 		if mode == string(config.ModeXray) {
 			o.LocalPort = ctl.Ptr(f.num("local_port"))
-			o.Chain = ctl.Ptr(f.list("chain"))
+			if isNew || f.get("chain").changed() {
+				// an empty list clears the chain; an untouched chain is not
+				// sent (a no-op save keeps it exactly as stored)
+				o.Chain = ctl.Ptr(f.list("chain"))
+			}
 		}
 		var v *ctl.InstanceView
 		err := a.call(func(ctx context.Context, c ctl.Controller) (err error) {

@@ -45,6 +45,9 @@ type desired struct {
 
 	conf     *wg.Conf
 	ifaceKey string // private key, addresses, listen port, MTU: change = rebuild interface
+	// wgKey is the hash of the interface name and the whole WireGuard config:
+	// an upgrade handoff keeps a running interface only if it is unchanged.
+	wgKey    string
 	peersKey string // peers (without the client's endpoint)
 	endpoint string // client: endpoint of the server peer
 	peerPub  string // client: the server's public key
@@ -188,6 +191,7 @@ func buildDesired(d *config.Data, in *config.Instance) (*desired, error) {
 		}
 		nd.layout = l
 	}
+	nd.wgKey = hashOf([]any{nd.kind, nd.iface, nd.conf.Render(false)})
 	nd.hash = hashOf([]any{nd.kind, nd.iface, nd.conf.Render(false), string(nd.xray), nd.apiPort, nd.apiCert, nd.apiKey})
 	return nd, nil
 }
@@ -337,7 +341,11 @@ func (e *Engine) Start(ctx context.Context, ref string) error {
 	return e.startID(in.ID)
 }
 
-func (e *Engine) startID(id string) error {
+func (e *Engine) startID(id string) error { return e.startIDWith(id, nil) }
+
+// startIDWith starts an instance; adopt (optional) describes the interface a
+// previous service process left up for an upgrade handoff.
+func (e *Engine) startIDWith(id string, adopt *HandoffInstance) error {
 	if err := e.acquire(id); err != nil {
 		return err
 	}
@@ -365,7 +373,7 @@ func (e *Engine) startID(id string) error {
 	}
 	rt := &instRuntime{id: id, kind: in.Kind, iface: in.Interface, conf: e.wgConfPath(in.Interface),
 		since: time.Now(), log: log, stop: make(chan struct{}), kick: make(chan struct{}, 1)}
-	if err := e.startPieces(rt, nd); err != nil {
+	if err := e.startPieces(rt, nd, adopt); err != nil {
 		log.Addf(T("start failed: %v", "启动失败: %v"), err)
 		return err
 	}
@@ -378,6 +386,9 @@ func (e *Engine) startID(id string) error {
 		rt.kickApply() // changed while starting
 	}
 	log.Add(T("instance started", "实例已启动"))
+	if in.Kind == config.KindServer && e.fwRunner() != nil {
+		go e.forwardAtStart(rt) // read-only; never blocks or fails the start
+	}
 	return nil
 }
 
@@ -429,8 +440,11 @@ func (e *Engine) checkInterfaceFree(inst *config.Instance) error {
 	return nil
 }
 
-// startPieces brings up WireGuard, xray and the config service.
-func (e *Engine) startPieces(rt *instRuntime, nd *desired) (err error) {
+// startPieces brings up WireGuard, xray and the config service. With adopt
+// (upgrade handoff), an interface the previous service process left up with
+// the same desired state is taken over as is: only xray and the config
+// service are started.
+func (e *Engine) startPieces(rt *instRuntime, nd *desired, adopt *HandoffInstance) (err error) {
 	m := e.wg()
 	if err := m.Check(); err != nil {
 		return err
@@ -440,6 +454,31 @@ func (e *Engine) startPieces(rt *instRuntime, nd *desired) (err error) {
 			e.stopPieces(rt)
 		}
 	}()
+	if adopt != nil {
+		if adopt.WGKey != "" && adopt.WGKey == nd.wgKey && adopt.Interface == nd.iface && m.IsUp(nd.iface) {
+			rt.wgUp = true
+			rt.log.Addf(T("upgrade handoff: took over WireGuard interface %s from the previous service process (configuration unchanged)",
+				"升级交接：已从上一个服务进程接管 WireGuard 接口 %s（配置未变）"), nd.iface)
+			if nd.xray != nil {
+				if err = e.startXrayFast(rt, nd, true); err != nil {
+					return err
+				}
+			}
+			if nd.kind == config.KindServer {
+				if err = e.startAPI(rt, nd); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if m.IsUp(adopt.Interface) {
+			rt.log.Addf(T("upgrade handoff: the configuration of %s changed (or was not recorded); rebuilding the interface",
+				"升级交接：%s 的配置已变化（或未记录），重建接口"), adopt.Interface)
+			if derr := m.Down(adopt.Interface, e.wgConfPath(adopt.Interface)); derr != nil {
+				rt.log.Addf(T("error while stopping: %v", "停止时出错: %v"), derr)
+			}
+		}
+	}
 	if err = wg.WriteFile(rt.conf, nd.conf.Render(false)); err != nil {
 		return err
 	}
@@ -506,7 +545,12 @@ func checkXrayFiles(nd *desired) error {
 	return nil
 }
 
-func (e *Engine) startXray(rt *instRuntime, nd *desired) error {
+func (e *Engine) startXray(rt *instRuntime, nd *desired) error { return e.startXrayFast(rt, nd, false) }
+
+// startXrayFast starts xray; with reuse, a config file that already has the
+// desired content (written and tested by the previous service process) is
+// used as is, skipping the `xray run -test` round trip (upgrade handoff).
+func (e *Engine) startXrayFast(rt *instRuntime, nd *desired, reuse bool) error {
 	bin, err := e.XrayPath()
 	if err != nil {
 		return err
@@ -516,8 +560,10 @@ func (e *Engine) startXray(rt *instRuntime, nd *desired) error {
 		return err
 	}
 	path := e.xrayConfPath(rt.id, "")
-	if err := e.writeXrayConfig(bin, path, nd.xray); err != nil {
-		return err
+	if cur, rerr := os.ReadFile(path); !reuse || rerr != nil || !bytes.Equal(cur, nd.xray) {
+		if err := e.writeXrayConfig(bin, path, nd.xray); err != nil {
+			return err
+		}
 	}
 	if rt.xr != nil { // left over from a failed apply pass
 		rt.xr.stop()
@@ -579,6 +625,7 @@ func (e *Engine) stopLocked(id string) error {
 	e.mu.Lock()
 	rt := e.rts[id]
 	delete(e.rts, id)
+	delete(e.fw, id)
 	e.mu.Unlock()
 	if rt == nil {
 		return nil
@@ -752,7 +799,7 @@ func (e *Engine) applyDiff(rt *instRuntime, od, nd *desired) (method, note strin
 			rt.iface, rt.conf = nd.iface, e.wgConfPath(nd.iface)
 			e.mu.Unlock()
 		}
-		if err := e.startPieces(rt, nd); err != nil {
+		if err := e.startPieces(rt, nd, nil); err != nil {
 			return ctl.ApplyRestart, "", err
 		}
 		return ctl.ApplyRestart, note, nil

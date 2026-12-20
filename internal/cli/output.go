@@ -27,6 +27,8 @@ type instanceOut struct {
 	Status    ctl.Status `json:"status"`
 	Server    *serverOut `json:"server,omitempty"`
 	Client    *clientOut `json:"client,omitempty"`
+	// ForwardingCheck: `server show` of a running server on Linux.
+	ForwardingCheck *ctl.ForwardCheck `json:"forwarding_check,omitempty"`
 }
 
 type serverOut struct {
@@ -65,8 +67,10 @@ type serverInboundOut struct {
 	Path               string `json:"path,omitempty"`
 	Host               string `json:"host,omitempty"`
 	SNI                string `json:"sni,omitempty"`
+	Fingerprint        string `json:"fingerprint,omitempty"`
 	CertFile           string `json:"cert_file,omitempty"`
 	KeyFile            string `json:"key_file,omitempty"`
+	ALPN               string `json:"alpn,omitempty"`
 	PinCert            bool   `json:"pin_cert,omitempty"`
 	RealityDest        string `json:"reality_dest,omitempty"`
 	RealityServerNames string `json:"reality_server_names,omitempty"`
@@ -151,7 +155,8 @@ type nodeOut struct {
 	Port           int    `json:"port"`
 	Username       string `json:"username,omitempty"`
 	Method         string `json:"method,omitempty"`
-	AlterID        int    `json:"alter_id,omitempty"`
+	AlterID        *int   `json:"alter_id,omitempty"` // VMess: always (0 is a real value); other protocols: omitted if 0
+	HeaderType     string `json:"header_type,omitempty"`
 	Flow           string `json:"flow,omitempty"`
 	Network        string `json:"network,omitempty"`
 	Security       string `json:"security,omitempty"`
@@ -163,13 +168,15 @@ type nodeOut struct {
 	SpiderX        string `json:"spider_x,omitempty"`
 	Path           string `json:"path,omitempty"`
 	Host           string `json:"host,omitempty"`
-	AllowInsecure  bool   `json:"allow_insecure,omitempty"`
+	PinCertSHA256  string `json:"pin_cert_sha256,omitempty"`
+	AllowInsecure  bool   `json:"allow_insecure,omitempty"` // only nodes saved by older versions (refused: Xray removed it)
 	HasCredentials bool   `json:"has_credentials"`
 }
 
 type importOut struct {
-	Added  []nodeOut `json:"added"`
-	Errors []string  `json:"errors"`
+	Added    []nodeOut `json:"added"`
+	Errors   []string  `json:"errors"`
+	Warnings []string  `json:"warnings"` // per-node notes (e.g. allowInsecure dropped)
 }
 
 // mutationOut is the result of a command that changes an instance.
@@ -233,7 +240,7 @@ func toServer(sc *config.ServerConfig) *serverOut {
 		o.Xray.Port = sc.XrayPort
 		o.Xray.Security = s.Security
 		o.Xray.Inbound = &serverInboundOut{Protocol: s.Protocol, Network: s.Network, Security: s.Security, Method: s.Method,
-			Path: s.Path, Host: s.Host, SNI: s.SNI, CertFile: s.CertFile, KeyFile: s.KeyFile, PinCert: s.PinCert,
+			Path: s.Path, Host: s.Host, SNI: s.SNI, Fingerprint: s.Fingerprint, CertFile: s.CertFile, KeyFile: s.KeyFile, ALPN: s.ALPN, PinCert: s.PinCert,
 			RealityDest: s.RealityDest, RealityServerNames: s.RealityServerNames, RealityPublicKey: s.RealityPublicKey,
 			RealityShortID: s.RealityShortID, ConnectAddress: s.ConnectAddress, ConnectPort: s.ConnectPort,
 			CopiedFrom: sc.XrayInboundFrom}
@@ -287,11 +294,15 @@ func toPeer(p config.Peer, st map[string]wg.PeerStatus) peerOut {
 }
 
 func toNode(n *config.Node) nodeOut {
-	return nodeOut{ID: n.ID, Name: n.Name, Protocol: n.Protocol, Address: n.Address, Port: n.Port,
-		Username: n.Username, Method: n.Method, AlterID: n.AlterID, Flow: n.Flow, Network: n.Network,
+	o := nodeOut{ID: n.ID, Name: n.Name, Protocol: n.Protocol, Address: n.Address, Port: n.Port,
+		Username: n.Username, Method: n.Method, HeaderType: n.HeaderType, Flow: n.Flow, Network: n.Network,
 		Security: n.Security, SNI: n.SNI, ALPN: n.ALPN, Fingerprint: n.Fingerprint, PublicKey: n.PublicKey,
-		ShortID: n.ShortID, SpiderX: n.SpiderX, Path: n.Path, Host: n.Host, AllowInsecure: n.AllowInsecure,
+		ShortID: n.ShortID, SpiderX: n.SpiderX, Path: n.Path, Host: n.Host, PinCertSHA256: n.PinCertSHA256, AllowInsecure: n.AllowInsecure,
 		HasCredentials: n.UUID != "" || n.Password != ""}
+	if n.AlterID != 0 || n.Protocol == "vmess" { // a VMess alterId of 0 is shown, not left out
+		o.AlterID = &n.AlterID
+	}
+	return o
 }
 
 // ---------------------------------------------------------------- text
@@ -402,7 +413,24 @@ func (a *app) printInstanceStatus(v *ctl.InstanceView) {
 	w.Flush()
 }
 
-func (a *app) printServer(v *ctl.InstanceView) {
+// forwardSummary is the one-line result of a forwarding check.
+func forwardSummary(fc *ctl.ForwardCheck) string {
+	if n := len(fc.Findings); n > 0 {
+		return fmt.Sprintf(i18n.T("%d problem(s), see below", "%d 个问题, 见下文"), n)
+	}
+	return fmt.Sprintf(i18n.T("ok (checked %s)", "正常 (检查于 %s)"), fc.CheckedAt.Local().Format("15:04:05"))
+}
+
+// printForwardFindings prints the findings of a forwarding check, one
+// paragraph each.
+func (a *app) printForwardFindings(fc *ctl.ForwardCheck) {
+	for _, f := range fc.Findings {
+		a.printf("  - %s\n", f.Text)
+	}
+}
+
+// printServer prints a server; fc (optional) is its forwarding check.
+func (a *app) printServer(v *ctl.InstanceView, fc *ctl.ForwardCheck) {
 	in := v.Instance
 	sc := in.Server
 	w := a.table()
@@ -412,6 +440,9 @@ func (a *app) printServer(v *ctl.InstanceView) {
 	fmt.Fprintf(w, "%s\t%s\n", i18n.T("Status:", "状态："), statusLine(v.Status))
 	if v.Status.LastError != "" {
 		fmt.Fprintf(w, "%s\t%s\n", i18n.T("Last error:", "最后错误："), v.Status.LastError)
+	}
+	if fc != nil {
+		fmt.Fprintf(w, "%s\t%s\n", i18n.T("Forwarding check:", "转发检查："), forwardSummary(fc))
 	}
 	fmt.Fprintf(w, "%s\t%s\n", i18n.T("Auto-start:", "自动启动："), yesNo(in.AutoStart))
 	fmt.Fprintf(w, "%s\t%d/tcp\n", i18n.T("Service port:", "服务端口："), sc.APIPort)
@@ -442,6 +473,11 @@ func (a *app) printServer(v *ctl.InstanceView) {
 	w.Flush()
 	a.printf(i18n.T("  (get the real URL with: advanced-wg server join-url %s --host <public address>)\n",
 		"  （生成实际接入串：advanced-wg server join-url %s --host <公网地址>）\n"), in.Name)
+	if fc != nil && len(fc.Findings) > 0 {
+		a.println()
+		a.printf(i18n.T("Forwarding check (%s):\n", "转发检查 (%s):\n"), fc.CheckedAt.Local().Format("2006-01-02 15:04:05"))
+		a.printForwardFindings(fc)
+	}
 }
 
 // copiedInboundText summarizes a server's copied inbound, e.g.
@@ -538,6 +574,11 @@ func (a *app) printNodes(ns []*config.Node) {
 			dash(n.Network), dash(n.Security), n.ID)
 	}
 	w.Flush()
+	for _, n := range ns {
+		if n.AllowInsecure {
+			a.warnf("%s", xray.AllowInsecureError(n))
+		}
+	}
 }
 
 func (a *app) printNode(n *config.Node) {
@@ -554,11 +595,12 @@ func (a *app) printNode(n *config.Node) {
 	row(i18n.T("Address:", "地址："), o.Address+":"+strconv.Itoa(o.Port))
 	row(i18n.T("Username:", "用户名："), o.Username)
 	row(i18n.T("Method:", "加密方式："), o.Method)
-	if o.AlterID != 0 {
-		row("AlterID:", strconv.Itoa(o.AlterID))
+	if o.AlterID != nil {
+		row("AlterID:", strconv.Itoa(*o.AlterID))
 	}
 	row("Flow:", o.Flow)
 	row(i18n.T("Network:", "传输："), o.Network)
+	row(i18n.T("TCP header:", "TCP 伪装："), o.HeaderType)
 	row(i18n.T("Security:", "安全层："), o.Security)
 	row("SNI:", o.SNI)
 	row("ALPN:", o.ALPN)
@@ -568,8 +610,10 @@ func (a *app) printNode(n *config.Node) {
 	row("SpiderX:", o.SpiderX)
 	row(i18n.T("Path:", "路径："), o.Path)
 	row("Host:", o.Host)
+	row(i18n.T("Pinned cert SHA-256:", "固定证书 SHA-256："), o.PinCertSHA256)
 	if o.AllowInsecure {
-		row(i18n.T("Allow insecure:", "允许不安全："), yesNo(true))
+		row(i18n.T("Allow insecure:", "允许不安全："), i18n.T("yes (removed by Xray: this node cannot be used, see the warning)", "是（Xray 已移除：此节点无法使用，见警告）"))
+		defer a.warnf("%s", xray.AllowInsecureError(n))
 	}
 	if o.HasCredentials {
 		row(i18n.T("Credentials:", "凭据："), i18n.T("set (shown only by: advanced-wg node link)", "已设置（仅 advanced-wg node link 显示）"))

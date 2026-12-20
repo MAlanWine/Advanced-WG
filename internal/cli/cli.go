@@ -23,6 +23,7 @@ import (
 	"advancedwg/internal/ctl"
 	"advancedwg/internal/i18n"
 	"advancedwg/internal/ipc"
+	"advancedwg/internal/upgrade"
 )
 
 // TUIOptions are passed to the TUI.
@@ -280,6 +281,10 @@ func (a *app) run(args []string) error {
 		return a.cmdInstall(sub)
 	case "uninstall":
 		return a.cmdUninstall(sub)
+	case "upgrade":
+		return a.cmdUpgrade(sub)
+	case upgrade.HelperCommand: // hidden: started by the service during an upgrade
+		return a.cmdUpgradeHelper(sub)
 	}
 	a.path = ""
 	return usageErr(i18n.T("unknown command %q", "未知命令「%s」"), cmd)
@@ -342,6 +347,9 @@ type versionOut struct {
 	Version string `json:"version"`
 	OS      string `json:"os"`
 	Arch    string `json:"arch"`
+	// Handoff is the upgrade handoff protocol this binary implements (see
+	// package upgrade); a running service only upgrades to a binary with it.
+	Handoff int `json:"handoff"`
 }
 
 func (a *app) cmdVersion(args []string) error {
@@ -352,7 +360,7 @@ func (a *app) cmdVersion(args []string) error {
 		return err
 	}
 	if *js {
-		return a.printJSON(versionOut{Version: core.Version, OS: runtime.GOOS, Arch: runtime.GOARCH})
+		return a.printJSON(versionOut{Version: core.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Handoff: upgrade.HandoffProtocol})
 	}
 	a.printf("advanced-wg %s\n", core.Version)
 	return nil

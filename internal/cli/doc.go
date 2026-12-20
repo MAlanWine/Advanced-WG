@@ -24,7 +24,25 @@ package cli
 // add "server" / "client"):
 //
 //	{"id", "name", "kind": "server"|"client", "interface", "auto_start": bool,
-//	 "status": Status, "server": Server (show only), "client": Client (show only)}
+//	 "status": Status, "server": Server (show only), "client": Client (show only),
+//	 "forwarding_check": ForwardCheck (`server show` of a running server on
+//	                     Linux only, else omitted)}
+//
+// ForwardCheck (read-only check of a running server on Linux for problems
+// that block traffic between its clients: IP forwarding off, or ufw /
+// iptables / Docker / nftables dropping forwarded traffic from the WireGuard
+// interface back to it; run by the service when the server starts and again
+// on request when the last result is older than a minute):
+//
+//	{"instance_id", "name", "interface", "checked_at": time,
+//	 "findings": [{"kind": "forwarding_off"|"forward_dropped"|"unknown",
+//	               "family": "ipv4"|"ipv6"|"ipv4+ipv6",
+//	               "source": "sysctl"|"ufw"|"iptables"|"ip6tables"|"docker"|"nftables",
+//	               "message", "fix": [command], "note" (omitted if empty),
+//	               "text" (message, fix and note as one paragraph)}] ([] = no problem found),
+//	 "checked": [string], "skipped": [string] (what could not be checked and why;
+//	 both omitted if empty)}
+//	(texts are in the language of the process that ran the check)
 //
 // Server:
 //
@@ -43,7 +61,7 @@ package cli
 //
 //	{"protocol": "vless"|"vmess"|"trojan"|"shadowsocks",
 //	 "network": "tcp"|"ws"|"httpupgrade"|"xhttp"|"grpc", "security": "none"|"tls"|"reality",
-//	 "method", "path", "host", "sni", "cert_file", "key_file", "pin_cert": bool,
+//	 "method", "path", "host", "sni", "fingerprint", "cert_file", "key_file", "alpn", "pin_cert": bool,
 //	 "reality_dest", "reality_server_names", "reality_public_key", "reality_short_id",
 //	 "connect_address", "connect_port", "copied_from"}   (optional fields omitted if empty)
 //
@@ -92,14 +110,23 @@ package cli
 // Node (`node list` = [Node], `node show`, `node add`):
 //
 //	{"id", "name", "protocol", "address", "port", "username", "method", "alter_id",
-//	 "flow", "network", "security", "sni", "alpn", "fingerprint", "public_key",
-//	 "short_id", "spider_x", "path", "host", "allow_insecure",
-//	 "has_credentials": bool}   (optional fields omitted if empty; the UUID and
-//	                             password are never shown: use `node link`)
+//	 "flow", "network", "header_type", "security", "sni", "alpn", "fingerprint",
+//	 "pin_cert_sha256", "public_key", "short_id", "spider_x", "path", "host",
+//	 "allow_insecure": bool (only a node saved by an older version; such a node
+//	                         cannot be used: Xray removed allowInsecure),
+//	 "has_credentials": bool}   (optional fields omitted if empty, except alter_id,
+//	                             which VMess nodes always carry, also when 0; the
+//	                             UUID and password are never shown: use `node link`)
 //
-// `node import --json`: {"added": [Node], "errors": [string]}
+// `node import --json`: {"added": [Node], "errors": [string], "warnings": [string]}
+//
+//	(warnings: per-node notes, e.g. a link asked to skip the certificate check,
+//	 which was dropped)
+//
 // `node set --json`:    {"node": Node, "apply": [Apply] (running clients using the node)}
-// `node link --json`:   {"id", "name", "link"}
+// `node link --json`:   {"id", "name", "link"} (exit code 2 when the link format
+//
+//	cannot carry the node's settings, e.g. TLS on a SOCKS node)
 // `node test --json`:   {"id", "name", "ok": bool, "latency_ms": float, "error": string}
 //
 // Inbound (`inbound list` = [Inbound], `inbound show`):
@@ -136,6 +163,31 @@ package cli
 //
 //	{"installed": bool, "running": bool, "detail" (omitted if empty), "endpoint",
 //	 "reachable": bool, "access": "ok"|"denied"|"unavailable", "version",
-//	 "data_dir" (both omitted unless access is ok), "running_instances": int}
+//	 "data_dir" (both omitted unless access is ok), "running_instances": int,
+//	 "last_upgrade": UpgradeResult (omitted if none)}
 //
-// `version --json`: {"version", "os", "arch"}
+// `info --json`:
+//
+//	{"version", "mode": "service"|"offline", "data_dir", "pid", "admin": bool,
+//	 "os", "lang", "xray_path", "xray_version", "xray_error", "wg_quick_tool",
+//	 "wg_tool", "wg_error", "wg_backend": "wgctrl"|"wg", "running": int,
+//	 "boot_id", "exe" (service only), "last_upgrade": UpgradeResult,
+//	 "forwarding_checks": [ForwardCheck] (running servers, Linux only)}
+//	(xray_*, wg_error, boot_id, exe, last_upgrade and forwarding_checks
+//	 omitted if empty)
+//
+// `version --json`: {"version", "os", "arch", "handoff": int (upgrade handoff protocol, 1)}
+//
+// UpgradeResult (`info` and `service status` "last_upgrade", omitted if there was none):
+//
+//	{"time", "from", "to", "ok": bool, "rolled_back": bool, "reason" (omitted if empty),
+//	 "warnings": [string] (omitted if none), "rollback_error" (omitted if empty)}
+//
+// `upgrade --json` (and `upgrade --dry-run --json`):
+//
+//	{"accepted": bool (false for --dry-run), "dry_run": bool, "offline": bool (the service
+//	 was not running: file replaced only), "os": "linux/amd64", "exe", "backup", "new_file",
+//	 "old_version", "new_version", "instances": [{"id", "name", "interface"}] (running,
+//	 handed over), "steps": [string], "notes": [string] (omitted if none)}
+//
+// `upgrade --json --wait`: {"plan": as above, "result": UpgradeResult or null (timeout)}

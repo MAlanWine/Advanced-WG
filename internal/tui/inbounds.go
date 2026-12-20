@@ -419,6 +419,12 @@ func inboundForm(existing *config.InboundProfile) *form {
 		if err != nil {
 			return nil, err
 		}
+		// Built from the shown fields only, on purpose: stored entries are
+		// normalized (xray.NormalizeInbound clears every field that does not
+		// apply to the protocol / transport / security layer, and derives the
+		// REALITY public key from the private key), so a hidden field never
+		// holds data. Empty credentials, keys and paths are generated on save
+		// (documented in the field help).
 		out := &config.InboundProfile{ID: p.ID, Name: f.str("name")}
 		s := &out.InboundSpec
 		s.Protocol, s.Port, s.Security, s.Network = f.choice("protocol"), port, curSec(f), curNet(f)
@@ -426,7 +432,9 @@ func inboundForm(existing *config.InboundProfile) *form {
 		case "vless", "vmess":
 			s.UUID = f.str("uuid")
 		case "trojan":
-			s.Password = f.str("password")
+			// verbatim while unchanged: Trojan passwords are not trimmed by the
+			// engine (network.yaml / CLI may store one with spaces)
+			s.Password = f.keep("password", p.Password, p.Protocol == "trojan")
 		case "shadowsocks":
 			s.Method, s.Password = f.choice("method"), f.str("ss_key")
 			if p.Protocol == "shadowsocks" && p.Method != s.Method && s.Password == p.Password {
