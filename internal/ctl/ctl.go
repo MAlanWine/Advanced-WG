@@ -87,7 +87,24 @@ type ServerOptions struct {
 	XraySecurity *string `json:"xray_security,omitempty"`
 	RealityDest  *string `json:"reality_dest,omitempty"`
 	RealitySNI   *string `json:"reality_sni,omitempty"`
-	AutoStart    *bool   `json:"auto_start,omitempty"`
+	// Inbound copies a server inbound library entry (name or ID) into the
+	// server, or "auto" returns to the automatic VLESS + REALITY inbound.
+	// Picking an entry enables Xray unless XrayEnabled is false; a port in
+	// the entry sets the Xray port unless XrayPort is given.
+	Inbound   *string `json:"inbound,omitempty"`
+	AutoStart *bool   `json:"auto_start,omitempty"`
+}
+
+// InboundAuto is the ServerOptions.Inbound value that selects the automatic
+// VLESS + REALITY inbound.
+const InboundAuto = "auto"
+
+// InboundResult is the outcome of saving a server inbound library entry.
+type InboundResult struct {
+	Inbound *config.InboundProfile `json:"inbound"`
+	// Warnings are non-fatal problems, e.g. a TLS certificate file that
+	// cannot be read (yet).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ClientOptions creates or changes a client. nil fields are left unchanged.
@@ -164,6 +181,13 @@ type Controller interface {
 	SaveNode(ctx context.Context, n *config.Node) (*config.Node, error) // create (empty or unknown ID) or replace
 	ImportNodes(ctx context.Context, text string) (*ImportResult, error)
 	DeleteNode(ctx context.Context, ref string) error
+
+	// Server inbound library (separate from the relay nodes; entries are
+	// copied into servers with ServerOptions.Inbound). Names are unique.
+	Inbounds(ctx context.Context) ([]*config.InboundProfile, error)
+	Inbound(ctx context.Context, ref string) (*config.InboundProfile, error)
+	SaveInbound(ctx context.Context, p *config.InboundProfile) (*InboundResult, error) // create (empty or unknown ID) or replace
+	DeleteInbound(ctx context.Context, ref string) error
 
 	Settings(ctx context.Context) (*config.Settings, error)
 	UpdateSettings(ctx context.Context, o SettingsOptions) (*config.Settings, error)

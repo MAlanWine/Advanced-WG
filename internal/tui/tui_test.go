@@ -267,7 +267,7 @@ func runSmoke(t *testing.T, lang string, service bool) {
 	}
 	f.get("name").input.SetValue("my-server")
 	h.keys("tab", "tab", "tab", "tab", "tab", "tab", "space", "space") // toggle Xray twice
-	h.keys("tab", "tab", "right")                                      // Xray security: none
+	h.keys("tab", "tab", "tab", "right")                               // (inbound, port) Xray security: none
 	if !strings.Contains(ansi.Strip(h.render()), T("Warning: ", "注意：")) {
 		t.Fatal("plain VLESS warning not shown")
 	}
@@ -378,8 +378,8 @@ func runSmoke(t *testing.T, lang string, service bool) {
 		t.Fatalf("chain after node delete: %v", cli.Client.Chain)
 	}
 
-	// service screen, settings and home
-	h.keys("down", "down", "down", "enter")
+	// service screen, settings and home (items: 2 instances, relay nodes, server inbounds, service, settings)
+	h.keys("down", "down", "down", "down", "enter")
 	if _, ok := a.top().(*serviceScreen); !ok {
 		t.Fatalf("expected the service screen, got %T", a.top())
 	}
@@ -407,7 +407,7 @@ func runSmoke(t *testing.T, lang string, service bool) {
 	h.keys("L")
 
 	// delete instance
-	h.keys("up", "up", "up", "up", "d", "y")
+	h.keys("up", "up", "up", "up", "up", "d", "y")
 	h.exec()
 	if _, ok := st.Instance(srv.ID); ok {
 		t.Fatalf("server not deleted (flash %q)", a.flash)
@@ -485,7 +485,7 @@ func TestStartAndServiceScreens(t *testing.T) {
 			a, _, _ := newTestApp(t, service)
 			h := &harness{t: t, a: a}
 			h.send(tea.WindowSizeMsg{Width: 120, Height: 40})
-			h.send(key("down"), key("enter")) // no instances: nodes, service, settings
+			h.send(key("down"), key("down"), key("enter")) // no instances: relay nodes, server inbounds, service, settings
 			if _, ok := a.top().(*serviceScreen); !ok {
 				t.Fatalf("expected the service screen, got %T", a.top())
 			}

@@ -77,7 +77,9 @@ func (b *Buffer) addLocked(line string) {
 	}
 }
 
-// stripXrayTime removes xray's own "2024/01/02 15:04:05.000000 " prefix.
+// StripXrayTime removes xray's own "2024/01/02 15:04:05.000000 " prefix.
+func StripXrayTime(l string) string { return stripXrayTime(l) }
+
 func stripXrayTime(l string) string {
 	if len(l) > 20 && l[4] == '/' && l[7] == '/' && l[10] == ' ' {
 		if i := strings.IndexByte(l[11:], ' '); i >= 0 {

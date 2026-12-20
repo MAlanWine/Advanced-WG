@@ -246,6 +246,22 @@ func NewServer(c ctl.Controller) *Server {
 		return c.ImportNodes(r.Context(), b.Text)
 	})
 	h("DELETE /v1/nodes/{ref}", func(r *http.Request) (any, error) { return nil, c.DeleteNode(r.Context(), ref(r)) })
+	h("GET /v1/inbounds", func(r *http.Request) (any, error) {
+		v, err := c.Inbounds(r.Context())
+		if v == nil {
+			v = []*config.InboundProfile{}
+		}
+		return v, err
+	})
+	h("GET /v1/inbounds/{ref}", func(r *http.Request) (any, error) { return c.Inbound(r.Context(), ref(r)) })
+	h("PUT /v1/inbounds", func(r *http.Request) (any, error) {
+		var p config.InboundProfile
+		if err := decode(r, &p); err != nil {
+			return nil, err
+		}
+		return c.SaveInbound(r.Context(), &p)
+	})
+	h("DELETE /v1/inbounds/{ref}", func(r *http.Request) (any, error) { return nil, c.DeleteInbound(r.Context(), ref(r)) })
 	h("GET /v1/settings", func(r *http.Request) (any, error) { return c.Settings(r.Context()) })
 	h("PATCH /v1/settings", func(r *http.Request) (any, error) {
 		var o ctl.SettingsOptions

@@ -7,7 +7,9 @@ package cli
 // empty" are left out when they have their zero value. Output never contains
 // WireGuard private keys, preshared keys, TLS private keys, REALITY private
 // keys or client access tokens (only `server show` prints the server's own
-// access token, which clients need to join). Errors are not JSON: they are
+// access token, which clients need to join). Server inbound credentials
+// (UUID, password, Shadowsocks key, REALITY private key) are never shown
+// either. Errors are not JSON: they are
 // written to stderr as "error: <message>" and reported through the exit code.
 //
 // Status (instance runtime status; "status" in the shapes below):
@@ -27,12 +29,23 @@ package cli
 // Server:
 //
 //	{"api_port", "wg_port", "subnet", "mtu", "public_key", "token", "fingerprint",
-//	 "xray": {"enabled": bool, "port", "security": "reality"|"none", "reality_dest",
-//	          "reality_sni", "reality_public_key", "reality_short_id"} (all but
-//	          "enabled" omitted if empty),
+//	 "xray": {"enabled": bool, "port", "security": "reality"|"none"|"tls", "reality_dest",
+//	          "reality_sni", "reality_public_key", "reality_short_id",
+//	          "inbound": CopiedInbound} (all but "enabled" omitted if empty; the
+//	          reality_* fields describe the automatic inbound and are omitted
+//	          when the server uses a copied inbound),
 //	 "peers": int (number of registered clients),
 //	 "firewall_ports": [{"port", "protocol": "tcp"|"udp", "purpose": "service"|"wireguard"|"xray"}],
 //	 "join_url_template": "advwg://<token>@<public-address>:<api_port>?fp=<sha256>"}
+//
+// CopiedInbound (a server inbound library entry copied into the server;
+// omitted while the server uses the automatic VLESS + REALITY inbound):
+//
+//	{"protocol": "vless"|"vmess"|"trojan"|"shadowsocks",
+//	 "network": "tcp"|"ws"|"httpupgrade"|"xhttp"|"grpc", "security": "none"|"tls"|"reality",
+//	 "method", "path", "host", "sni", "cert_file", "key_file", "pin_cert": bool,
+//	 "reality_dest", "reality_server_names", "reality_public_key", "reality_short_id",
+//	 "connect_address", "connect_port", "copied_from"}   (optional fields omitted if empty)
 //
 // Client:
 //
@@ -40,8 +53,10 @@ package cli
 //	 "mode": "direct"|"xray", "local_port", "chain": [{"id", "name"}], "public_key",
 //	 "fetched": bool, "address": "10.66.0.2/24" (omitted until fetched),
 //	 "received": {"address", "server_ip", "subnet", "server_public_key", "wg_port",
-//	              "mtu", "keepalive", "xray": {"port", "protocol", "security", "sni"}
-//	              (omitted if the server has no Xray), "fetched_at"} (omitted until fetched)}
+//	              "mtu", "keepalive", "xray": {"port", "protocol", "security", "sni",
+//	              "network", "connect_address", "connect_port"} (omitted if the server
+//	              has no Xray; sni, network and connect_* omitted if empty),
+//	              "fetched_at"} (omitted until fetched)}
 //
 // Apply (how a change reached a running instance; null/omitted when the
 // service is not running and state.json was edited directly):
@@ -56,11 +71,12 @@ package cli
 //	 "created": bool (create only; false when --if-not-exists found it),
 //	 "fetch": {"message", "address", "pinned": bool, "fingerprint"} (fetch only),
 //	 "apply": Apply (omitted if not applicable),
-//	 "warnings": [string] (omitted if none)}
+//	 "warnings": [string] (omitted if none; `server set` adds a note when
+//	              the clients must fetch their config again)}
 //
-// Action (`instance start|stop|restart|delete`, `node delete`):
+// Action (`instance start|stop|restart|delete`, `node delete`, `inbound delete`):
 //
-//	{"action": "start"|"stop"|"restart"|"delete", "kind": "server"|"client"|"node",
+//	{"action": "start"|"stop"|"restart"|"delete", "kind": "server"|"client"|"node"|"inbound",
 //	 "id", "name", "status": Status (start/stop/restart only)}
 //
 // `server join-url --json`: {"url", "host", "port", "fingerprint"}
@@ -86,6 +102,22 @@ package cli
 // `node link --json`:   {"id", "name", "link"}
 // `node test --json`:   {"id", "name", "ok": bool, "latency_ms": float, "error": string}
 //
+// Inbound (`inbound list` = [Inbound], `inbound show`):
+//
+//	{"id", "name", "protocol": "vless"|"vmess"|"trojan"|"shadowsocks", "port" (0 =
+//	 the server's Xray port, omitted), "method", "network", "path", "host",
+//	 "security": "none"|"tls"|"reality", "cert_file", "key_file", "alpn",
+//	 "pin_cert": bool, "reality_public_key", "reality_dest", "reality_server_names",
+//	 "reality_short_id", "connect_address", "connect_port", "sni", "fingerprint",
+//	 "has_credentials": bool}   (optional fields omitted if empty; the UUID,
+//	                             password/key and REALITY private key are never shown)
+//
+// `inbound add|set --json`:
+//
+//	{"inbound": Inbound, "warnings": [string] (e.g. a certificate file that cannot
+//	 be read), "copied_by": [server name] (set only: servers holding an earlier
+//	 copy, which they keep; omitted if none)}
+//
 // `settings show|set --json`:
 //
 //	{"xray_path", "wg_quick_path", "wg_path", "xray_log_level", "language"}
@@ -94,7 +126,7 @@ package cli
 // `apply --json`:
 //
 //	{"dry_run": bool, "changes": [{"action": "create"|"update"|"delete"|"fetch",
-//	 "kind": "server"|"client"|"node"|"settings", "name", "fields": [yaml field
+//	 "kind": "server"|"client"|"node"|"inbound"|"settings", "name", "fields": [yaml field
 //	 names] (omitted if none)}], "warnings": [string], "apply": [Apply] (running
 //	 instances, omitted if none)}
 //

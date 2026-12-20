@@ -37,6 +37,7 @@ func serverOptFlags(f *flags) {
 	f.str("xray-security")
 	f.str("reality-dest")
 	f.str("reality-sni")
+	f.str("inbound")
 	f.bool("autostart")
 }
 
@@ -48,6 +49,10 @@ func serverOpts(f *flags) (ctl.ServerOptions, error) {
 		Name: f.optS("name"), Interface: f.optS("iface"), APIPort: f.optI("api-port"), WGPort: f.optI("wg-port"),
 		Subnet: f.optS("subnet"), MTU: f.optI("mtu"), XrayPort: f.optI("xray-port"), XraySecurity: f.optS("xray-security"),
 		RealityDest: f.optS("reality-dest"), RealitySNI: f.optS("reality-sni"), AutoStart: f.optB("autostart"),
+		Inbound: f.optS("inbound"),
+	}
+	if o.Inbound != nil && strings.TrimSpace(*o.Inbound) == "" {
+		return o, usageMsg(i18n.T("--inbound needs a server inbound name or ID, or auto", "--inbound 需要服务端入站名称或 ID，或 auto"))
 	}
 	if v := f.optB("xray"); v != nil {
 		o.XrayEnabled = v
@@ -72,6 +77,16 @@ func (a *app) plainVLESSWarnings(sec *string) []string {
 		return []string{w}
 	}
 	return nil
+}
+
+// copiedInboundWarnings warns when --inbound copied a plaintext VLESS/Trojan inbound.
+func (a *app) copiedInboundWarnings(o ctl.ServerOptions, v *ctl.InstanceView) []string {
+	if o.Inbound == nil || v == nil || v.Instance.Server == nil || !core.PlaintextInbound(v.Instance.Server.XrayInbound) {
+		return nil
+	}
+	w := core.PlaintextInboundWarning()
+	a.warnf("%s", w)
+	return []string{w}
 }
 
 // existing implements --if-not-exists: it returns the instance named name
@@ -148,6 +163,7 @@ func (a *app) serverCreate(args []string) error {
 	if err != nil {
 		return err
 	}
+	warnings = append(warnings, a.copiedInboundWarnings(o, v)...)
 	if *js {
 		return a.printJSON(mutationOut{Instance: toInstance(v, true, nil), Created: ctl.Ptr(true), Warnings: warnings})
 	}
@@ -179,10 +195,21 @@ func (a *app) serverSet(args []string) error {
 	if err != nil {
 		return err
 	}
+	before, err := a.serverView(c, ref)
+	if err != nil {
+		return err
+	}
 	warnings := a.plainVLESSWarnings(o.XraySecurity)
 	v, err := c.UpdateServer(a.ctx, ref, o)
 	if err != nil {
 		return err
+	}
+	warnings = append(warnings, a.copiedInboundWarnings(o, v)...)
+	// Clients do not notice changed Xray parameters on their own.
+	if sc := v.Instance.Server; sc != nil && len(sc.Peers) > 0 && core.ClientParamsChanged(before.Instance.Server, sc) {
+		n := core.RefetchNotice(v.Instance.Name)
+		a.notef("%s", n)
+		warnings = append(warnings, n)
 	}
 	return a.finishMutation(c, v, nil, *js, *noWait, warnings, i18n.T("Updated server %s.\n", "已更新服务端 %s。\n"))
 }

@@ -23,7 +23,7 @@ type Mode string
 
 const (
 	ModeDirect Mode = "direct" // WireGuard UDP straight to the server
-	ModeXray   Mode = "xray"   // WireGuard UDP carried over Xray (dokodemo-door + VLESS over TCP)
+	ModeXray   Mode = "xray"   // WireGuard UDP carried over Xray (dokodemo-door + the server's Xray protocol over TCP)
 )
 
 // Peer is a client registered on a server.
@@ -60,10 +60,61 @@ type ServerConfig struct {
 	RealitySNI        string `json:"reality_sni"`
 	RealityShortID    string `json:"reality_short_id"`
 
+	// XrayInbound is a copy of a server inbound library entry. nil = the
+	// automatic VLESS + REALITY inbound built from the fields above. The copy
+	// never follows later edits of the library entry; its Port is always 0
+	// (the server's port is XrayPort).
+	XrayInbound *InboundSpec `json:"xray_inbound,omitempty"`
+	// XrayInboundFrom is the name of the library entry XrayInbound was copied
+	// from (informational only, never a link).
+	XrayInboundFrom string `json:"xray_inbound_from,omitempty"`
+
 	Peers []Peer `json:"peers"`
 }
 
+// InboundSpec is a server-side Xray inbound: the body of a server inbound
+// library entry and the copy stored on a server. Server inbounds are never
+// converted to or from relay nodes (Node).
+type InboundSpec struct {
+	Protocol string `json:"protocol"`           // vless | vmess | trojan | shadowsocks
+	Port     int    `json:"port,omitempty"`     // library: port applied to a server that copies it (0 = keep the server's)
+	UUID     string `json:"uuid,omitempty"`     // vless, vmess
+	Password string `json:"password,omitempty"` // trojan password; shadowsocks 2022 key (base64)
+	Method   string `json:"method,omitempty"`   // shadowsocks 2022 method
+
+	Network string `json:"network,omitempty"` // tcp | ws | httpupgrade | xhttp | grpc
+	Path    string `json:"path,omitempty"`    // ws/httpupgrade/xhttp path, gRPC service name
+	Host    string `json:"host,omitempty"`    // HTTP Host (ws/httpupgrade/xhttp)
+
+	Security string `json:"security,omitempty"`  // none | tls | reality
+	CertFile string `json:"cert_file,omitempty"` // tls: certificate (PEM) path on the server
+	KeyFile  string `json:"key_file,omitempty"`  // tls: private key (PEM) path on the server
+	ALPN     string `json:"alpn,omitempty"`      // tls: comma-separated, h2 and/or http/1.1 (never h3)
+	PinCert  bool   `json:"pin_cert,omitempty"`  // tls: clients pin the certificate's SHA-256 (self-signed certificates)
+
+	RealityPrivateKey  string `json:"reality_private_key,omitempty"`
+	RealityPublicKey   string `json:"reality_public_key,omitempty"`
+	RealityDest        string `json:"reality_dest,omitempty"`         // host:port
+	RealityServerNames string `json:"reality_server_names,omitempty"` // comma-separated
+	RealityShortID     string `json:"reality_short_id,omitempty"`
+
+	// Client-facing fields (handed to clients with the connection parameters).
+	ConnectAddress string `json:"connect_address,omitempty"` // address clients dial instead of the server address (CDN domain)
+	ConnectPort    int    `json:"connect_port,omitempty"`    // port clients dial (0 = the server's Xray port)
+	SNI            string `json:"sni,omitempty"`             // TLS server name clients send (tls, reality)
+	Fingerprint    string `json:"fingerprint,omitempty"`     // uTLS fingerprint of clients (tls, reality; default chrome)
+}
+
+// InboundProfile is an entry of the server inbound library.
+type InboundProfile struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	InboundSpec
+}
+
 // XrayParams are the Xray connection parameters a server hands to its clients.
+// Parameters from servers before 0.4 only fill the first group (VLESS over
+// raw TCP); an empty Protocol means vless and an empty Network means tcp.
 type XrayParams struct {
 	Port        int    `json:"port"`
 	Protocol    string `json:"protocol"`
@@ -73,6 +124,16 @@ type XrayParams struct {
 	SNI         string `json:"sni,omitempty"`
 	ShortID     string `json:"short_id,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
+
+	Network          string `json:"network,omitempty"`            // tcp | ws | httpupgrade | xhttp | grpc
+	Path             string `json:"path,omitempty"`               // path or gRPC service name
+	Host             string `json:"host,omitempty"`               // HTTP Host
+	ALPN             string `json:"alpn,omitempty"`               // comma-separated
+	Password         string `json:"password,omitempty"`           // trojan password, shadowsocks key
+	Method           string `json:"method,omitempty"`             // shadowsocks method
+	ConnectAddress   string `json:"connect_address,omitempty"`    // dial this instead of the server host (CDN)
+	ConnectPort      int    `json:"connect_port,omitempty"`       // dial this port instead of Port
+	PinnedCertSHA256 string `json:"pinned_cert_sha256,omitempty"` // hex SHA-256 of the server certificate
 }
 
 // ReceivedConfig is what a client obtained from the server.
@@ -163,6 +224,33 @@ type Data struct {
 	Settings  Settings    `json:"settings"`
 	Instances []*Instance `json:"instances"`
 	Nodes     []*Node     `json:"nodes"`
+	// Inbounds is the server inbound library (separate from the relay node library).
+	Inbounds []*InboundProfile `json:"inbounds,omitempty"`
+}
+
+// Inbound looks a server inbound library entry up by ID.
+func (d *Data) Inbound(id string) *InboundProfile {
+	for _, p := range d.Inbounds {
+		if p.ID == id {
+			return p
+		}
+	}
+	return nil
+}
+
+// RemoveInbound deletes a server inbound library entry. Servers that copied
+// it keep their copy.
+func (d *Data) RemoveInbound(id string) {
+	out := d.Inbounds[:0]
+	for _, p := range d.Inbounds {
+		if p.ID != id {
+			out = append(out, p)
+		}
+	}
+	d.Inbounds = out
+	if len(d.Inbounds) == 0 {
+		d.Inbounds = nil
+	}
 }
 
 // Instance looks an instance up by ID (internal pointer; use inside Update only).

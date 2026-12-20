@@ -4,19 +4,21 @@
 #   advanced-wg export [-o network.yaml] [--include-secrets]
 #
 # How it works:
-#   - Servers, clients and nodes are matched with existing entries by name
-#     (case-insensitive). Entries that do not exist yet are created.
+#   - Servers, clients, nodes and inbounds are matched with existing entries
+#     by name (case-insensitive). Entries that do not exist yet are created.
 #   - A field that is left out is not changed (or takes its default when the
 #     entry is created). Applying the same file again changes nothing.
-#   - --prune deletes instances and nodes that are not in this file (running
-#     instances are stopped first).
+#   - --prune deletes instances, nodes and inbounds that are not in this file
+#     (running instances are stopped first; servers keep their inbound copies).
 #   - Everything is applied in one transaction: if one entry is invalid,
-#     nothing is changed. Order: settings, nodes, servers, clients, so a
-#     client's chain can name nodes defined in the same file.
+#     nothing is changed. Order: settings, nodes, inbounds, servers, clients,
+#     so a client's chain can name nodes and a server can copy an inbound
+#     defined in the same file.
 #   - --dry-run only prints the planned changes.
 #   - Secrets (tokens, private keys, TLS certificate/key, REALITY private key
-#     and short ID, Xray UUID, server peers, node uuid/password) are only
-#     written by `export --include-secrets`. When present they are applied and
+#     and short ID, Xray UUID, server peers, node uuid/password, inbound
+#     uuid/password/reality_private_key/reality_short_id) are only written by
+#     `export --include-secrets`. When present they are applied and
 #     the public values (WireGuard public key, certificate fingerprint,
 #     REALITY public key) are derived from them; when absent the current
 #     values are kept (a new server generates its own).
@@ -40,11 +42,24 @@ servers:
     mtu: 1420
     autostart: true                     # start together with the service
     xray:
-      enabled: true                     # accept WireGuard carried over Xray (VLESS)
+      enabled: true                     # accept WireGuard carried over Xray
       port: 8443                        # TCP
+      # Without "inbound" the server uses the automatic VLESS + REALITY inbound:
       security: reality                 # reality | none (none: LAN / testing only)
       reality_dest: www.example.com:443 # REALITY target (a real TLS 1.3 site)
       reality_sni: www.example.com
+      # Or copy an entry of the inbound library below ("auto" = back to the
+      # automatic REALITY inbound). The server keeps a copy: later edits of
+      # the entry do not change it until it is copied again. Clients must
+      # fetch their config again after the server's inbound changed.
+      # inbound: cdn-ws
+      # export writes the copy inline instead (inbound and inbound_copy are
+      # mutually exclusive):
+      # inbound_copy:
+      #   from: cdn-ws                  # informational
+      #   protocol: vless
+      #   network: ws
+      #   ...
     # Secrets, written by `export --include-secrets` (omit to keep/generate):
     # token: EXAMPLE-server-token-not-real
     # private_key: <WireGuard private key, base64>
@@ -98,3 +113,47 @@ nodes:
     port: 1080
     username: demo
     password: example-password-not-real # secret
+
+inbounds:
+  # The server inbound library: Xray inbounds a server can copy (xray.inbound
+  # above, or: advanced-wg server set <name> --inbound <entry>). It is
+  # separate from the relay nodes and cannot be converted to or from them.
+  # Missing secrets (uuid, password, REALITY keys and short ID) and paths are
+  # generated. WireGuard's UDP always travels over TCP (no kcp/quic/h3).
+
+  # VLESS + REALITY with the xhttp transport (no certificate needed).
+  - name: reality-xhttp
+    protocol: vless                     # vless | vmess | trojan | shadowsocks
+    security: reality                   # none | tls | reality
+    network: xhttp                      # reality: tcp | xhttp | grpc
+    port: 8443                          # TCP; set on a server that copies the entry (omit: keep the server's)
+    reality_dest: www.example.com:443   # REALITY target (a real TLS 1.3 site)
+    reality_server_names: www.example.com
+    # reality_private_key: <x25519 private key, base64url>   # secret
+    # reality_short_id: 0123456789abcdef                     # secret
+
+  # VLESS + TLS over WebSocket behind a CDN: clients dial the CDN domain
+  # (connect_address), the CDN forwards to this server with TLS ("full").
+  # After renewing the certificate run: advanced-wg instance restart <server>
+  - name: cdn-ws
+    protocol: vless
+    security: tls
+    network: ws                         # tls: tcp | ws | httpupgrade | xhttp | grpc
+    port: 443
+    path: /example-path                 # generated when omitted
+    host: cdn.example.com               # HTTP Host header; also the default SNI
+    cert_file: /etc/ssl/example/fullchain.pem   # on the server
+    key_file: /etc/ssl/example/privkey.pem
+    connect_address: cdn.example.com    # what clients dial instead of the server address
+    # connect_port: 443                 # default: the server's Xray port
+    # alpn: http/1.1                    # h2 and/or http/1.1; h3 is refused
+    # pin_cert: true                    # self-signed certificate: clients pin its SHA-256
+    # fingerprint: chrome
+    # uuid: 00000000-0000-4000-8000-000000000002              # secret
+
+  # Shadowsocks 2022: TCP only on the server; clients carry UDP over TCP.
+  - name: ss2022
+    protocol: shadowsocks
+    method: 2022-blake3-aes-128-gcm     # or 2022-blake3-aes-256-gcm, 2022-blake3-chacha20-poly1305
+    port: 8388
+    # password: <base64 key of 16 (aes-128) or 32 bytes>      # secret

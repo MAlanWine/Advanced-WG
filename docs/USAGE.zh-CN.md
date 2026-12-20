@@ -4,7 +4,7 @@
 
 > 本文为中文辅助说明，以 [英文版 USAGE.md](USAGE.md) 为准。
 
-本文详细介绍 Advanced-WG 0.3.0：基本概念、各平台的安装、分步教程、终端界面、日常运维，以及命令行、JSON 输出和 `network.yaml` 的完整参考。只想快速上手，请看 [README 中的快速入门](../README.zh-CN.md#快速入门)。
+本文详细介绍 Advanced-WG 0.4.0：基本概念、各平台的安装、分步教程、终端界面、日常运维，以及命令行、JSON 输出和 `network.yaml` 的完整参考。只想快速上手，请看 [README 中的快速入门](../README.zh-CN.md#快速入门)。
 
 ## 目录
 
@@ -13,14 +13,15 @@
 3. [教程 A - 两台机器直连 WireGuard](#3-教程-a---两台机器直连-wireguard)
 4. [教程 B - 使用 REALITY 的 Xray 传输](#4-教程-b---使用-reality-的-xray-传输)
 5. [教程 C - 经由节点的中转链](#5-教程-c---经由节点的中转链)
-6. [教程 D - 用 apply 和 export 做声明式配置](#6-教程-d---用-apply-和-export-做声明式配置)
-7. [使用终端界面](#7-使用终端界面)
-8. [日常运维](#8-日常运维)
-9. [命令行参考](#9-命令行参考)
-10. [network.yaml 参考](#10-networkyaml-参考)
-11. [内部机制](#11-内部机制)
-12. [故障排查](#12-故障排查)
-13. [新安装的验证清单](#13-新安装的验证清单)
+6. [教程 D - 服务端入站库](#6-教程-d---服务端入站库)
+7. [教程 E - 用 apply 和 export 做声明式配置](#7-教程-e---用-apply-和-export-做声明式配置)
+8. [使用终端界面](#8-使用终端界面)
+9. [日常运维](#9-日常运维)
+10. [命令行参考](#10-命令行参考)
+11. [network.yaml 参考](#11-networkyaml-参考)
+12. [内部机制](#12-内部机制)
+13. [故障排查](#13-故障排查)
+14. [新安装的验证清单](#14-新安装的验证清单)
 
 约定：文中命令以 Linux/macOS 加 `sudo` 的写法给出；在 Windows 上，请在**已提升权限**的终端（“以管理员身份运行”）中执行同样的命令，去掉 `sudo` 即可。`vpn.example.com`、`203.0.113.x` 以及文中出现的令牌和密钥都只是示例。
 
@@ -58,14 +59,19 @@ Advanced-WG 是一个可执行文件，承担三种角色：
 
 **实例**就是由 Advanced-WG 管理的一个 WireGuard 接口，需要时再加上它的 xray 进程。
 
-- **服务端实例**有三个端口：Advanced-WG 的**服务端口**（HTTPS，默认 7600/tcp，负责客户端鉴权和配置下发）、**WireGuard 端口**（默认 51820/udp）和 **Xray 端口**（VLESS + REALITY，默认 8443/tcp）。它会自动为客户端分配地址、为每个客户端生成预共享密钥，新增 peer 时不需要重启接口。
-- **客户端实例**用接入串（或服务器地址、服务端口和接入令牌）加入服务端，获取配置后可以**直连**（WireGuard 走 UDP），也可以经 **Xray 传输**（WireGuard 承载在 VLESS 的 TCP 流中），还可以再经过一条由中转节点组成的代理链。
+- **服务端实例**有三个端口：Advanced-WG 的**服务端口**（HTTPS，默认 7600/tcp，负责客户端鉴权和配置下发）、**WireGuard 端口**（默认 51820/udp）和 **Xray 端口**（默认 8443/tcp；自动 VLESS + REALITY，或从[服务端入站库](#6-教程-d---服务端入站库)复制的入站）。它会自动为客户端分配地址、为每个客户端生成预共享密钥，新增 peer 时不需要重启接口。
+- **客户端实例**用接入串（或服务器地址、服务端口和接入令牌）加入服务端，获取配置后可以**直连**（WireGuard 走 UDP），也可以经 **Xray 传输**（WireGuard 承载在服务端提供的加密 Xray TCP 流中），还可以再经过一条由中转节点组成的代理链。
 - 实例有**名称**和一个简短的 **ID**，所有命令两者都接受；如果一个名称匹配到多项，请改用 ID（`instance list` 中可以看到）。接口默认命名为 `awg0`、`awg1` ……，也可以自己指定。
 - 标记为**自动启动**的实例会在服务每次启动时一同启动（`--autostart`，或 `instance enable|disable`）。
 
-### 节点库
+### 中转节点与服务端入站
 
-**节点库**保存 Xray 出站配置：导入的分享链接（vless / vmess / trojan / ss / socks / http）、订阅，或手动添加的节点。节点可以作为客户端代理链中的**中转跳点**（第一跳在前），也可以只是保存起来的 Xray 服务器信息。修改节点会同步更新所有正在使用它的运行中客户端。
+系统中有两个相互独立的库，分别属于两端：
+
+- **节点库**（中转节点；`advanced-wg node`，TUI 中的「中转节点」）属于**客户端**。它保存 Xray 出站配置：导入的分享链接（vless / vmess / trojan / ss / socks / http）、订阅，或手动添加的节点。节点只用作客户端代理链中的**中转跳点**（第一跳在前）。修改节点会同步更新所有正在使用它的运行中客户端。
+- **服务端入站库**（`advanced-wg inbound`，TUI 中的「服务端入站」）属于**服务端**。它保存服务端可以复制、用来代替自动 VLESS + REALITY 入站的 Xray 入站配置。见[教程 D](#6-教程-d---服务端入站库)。
+
+两者不能相互转换：没有任何命令、菜单项或 YAML 字段能把中转节点变成服务端入站，反之亦然。
 
 ### 三种模式：服务、嵌入、离线
 
@@ -131,7 +137,7 @@ xray 不需要 geoip/geosite 文件（生成的配置不使用 geo 规则）。�
 **如何确认已被检测到。** TUI 的**设置**界面（主界面 > 设置）会显示服务所见的数据目录、xray 路径和版本，以及 WireGuard 工具路径（“已找到”或找不到的原因）。命令行可运行 `advanced-wg info`（脚本可加 `--json`）。服务运行时显示的是**服务**检测到的结果（服务以 root/LocalSystem 身份运行，看到的是系统 PATH，这才是关键），否则显示当前进程的检测结果：
 
 ```
-版本:                0.3.0  windows/amd64
+版本:                0.4.0  windows/amd64
 模式:                服务（以下为服务检测到的结果）
 数据目录:            C:\ProgramData\advanced-wg
 管理员/root:         是
@@ -141,7 +147,7 @@ WireGuard 控制方式:  wgctrl
 运行中的实例:        2
 ```
 
-（示意输出；缺少的工具会在该行显示「未找到 - 原因」，见[故障排查](#12-故障排查)。）
+（示意输出；缺少的工具会在该行显示「未找到 - 原因」，见[故障排查](#13-故障排查)。）
 
 ### Windows
 
@@ -416,6 +422,8 @@ sudo advanced-wg server remove-peer s1 c1 --yes        # 可用客户端名称�
 
 当链路上的 UDP 被限速、降级或丢弃时，可以改用 Xray 传输：WireGuard 数据包被承载在受 REALITY（TLS 1.3）保护的 VLESS TCP 流中，WireGuard 自身的端到端加密仍在其内部生效。
 
+本章使用每个服务端默认拥有的**自动 VLESS + REALITY 入站**（密钥自动生成、无需证书、零配置）。如需使用其它协议、自己的 TLS 证书或在服务端前面放置 CDN，请看[教程 D](#6-教程-d---服务端入站库)；这里介绍的客户端部分保持不变。
+
 ### 工作原理
 
 ```
@@ -466,12 +474,28 @@ Xray 不允许向公网地址发起无加密层（security `none`）的 VLESS �
 
 - `server create|set --xray-security none` 可以执行成功，但会输出警告。
 - 如果客户端使用 Xray 模式、服务端是 `none`，而服务器地址不是内网地址，客户端会明确报错。被视为内网地址的有：私有、回环、链路本地和 CGNAT（100.64.0.0/10）IP，`localhost`，不含点的单段主机名，以及以 `.local`、`.lan`、`.internal`、`.home.arpa`、`.localdomain`、`.localhost`、`.intranet`、`.corp`、`.home` 结尾的域名。
+- 同样的规则也适用于[服务端入站库](#明文连接不能用于公网地址)中使用 VLESS 或 Trojan 且安全层为 `none` 的条目（按客户端实际连接的地址检查，包括连接地址）。Shadowsocks 2022 和 VMess 自带加密，可以使用 `none`。
 
 ---
 
 ## 5. 教程 C - 经由节点的中转链
 
 当两地之间直连线路质量差时，Xray 模式的客户端可以让 TCP 流经由你自己控制的中转节点（其它地区的跳板机、公司出口网关等）。
+
+### 客户端的操作顺序
+
+客户端可以从节点库中选择一个或多个中转节点组成代理链。通常的顺序是：
+
+1. **创建 / 加入**：`client create --join URL`（TUI：`c`）。
+2. **获取配置**：客户端完成鉴权，取得服务端下发的 WireGuard 与 Xray 参数（`--fetch`，或 `client fetch 名称`；TUI 保存后会立即获取，按 `f` 可重新获取）。
+3. **修改代理链**：切换到 Xray 模式并选择中转节点，第一跳在前（`client set 名称 --mode xray --chain hop1,hop2`；TUI：在客户端页面按 `e`，设置「代理链」）。
+4. **启动**：`instance start 名称`（TUI：`s`）。
+
+代理链属于客户端自身，重新获取配置时会保留；获取配置只替换服务端下发的内容。客户端运行时也可以随时修改代理链（见[在线切换中转链](#在线切换中转链)）。
+
+要去掉代理链，执行 `client set 名称 --chain ""`，或在 TUI 中按 `e` 取消所有中转节点的勾选；运行中的客户端会随即改为直连服务端，无需重启。从节点库删除节点时，也会把它从所有用到它的代理链中移除。
+
+设置了代理链之后，**获取配置也会经过代理链**（获取时会临时启动一个 xray）。如果某个中转节点不通，即使服务端正常，获取配置也会失败，而且服务端完全收不到流量。此时的报错会列出代理链、检测第一跳，并提示 `node test` 和 `client set 名称 --chain ""`，详见[故障排查](#13-故障排查)。
 
 ### 第 1 步：添加节点
 
@@ -517,7 +541,181 @@ sudo advanced-wg client set c1 --chain ""                      # 恢复为不经
 
 ---
 
-## 6. 教程 D - 用 apply 和 export 做声明式配置
+## 6. 教程 D - 服务端入站库
+
+默认情况下，每个启用 Xray 的服务端都会得到一个**自动 VLESS + REALITY 入站**：密钥、short ID 和用户 ID 自动生成，不需要证书，也不需要任何配置。这仍然是默认行为，现有服务端无需改动即可照常工作。
+
+**服务端入站库**面向需要在服务端使用其它方案的运维人员，例如：
+
+- 使用自己的 TLS 证书（VLESS 或 Trojan over TLS），而不是借用其它网站的握手；
+- 在服务端前面放置 CDN 或反向代理（WebSocket、HTTPUpgrade 或 XHTTP over TLS），客户端连接 CDN 的地址，直连线路上的 QoS 就不再影响连接；
+- 使用其它协议（Shadowsocks 2022、VMess）或传输方式（XHTTP、gRPC），以符合已有的网络策略或配合其它工具。
+
+目的与自动入站相同：在 UDP 被限速或降级的线路上保持 WireGuard 可用，同时每一跳都经过加密，服务端只转发到本机的 WireGuard 端口。
+
+### 服务端入站与中转节点相互独立
+
+| | 中转节点 | 服务端入站 |
+|---|---|---|
+| 所属 | 客户端（客户端代理链中的出站跳点） | 服务端（客户端所连接的 Xray 入站） |
+| 命令行 | `advanced-wg node` | `advanced-wg inbound` |
+| TUI | 「中转节点」（`x`） | 「服务端入站」（`i`） |
+| network.yaml | `nodes:` | `inbounds:` |
+
+两者分开保存，**不能相互转换**：没有任何命令、菜单项或 YAML 字段能把其中一种变成另一种。中转节点的含义与[教程 C](#5-教程-c---经由节点的中转链) 相同；客户端仍可经由中转节点连接使用入站库入站的服务端。
+
+### 复制，而不是引用
+
+为服务端选择入站库条目时，会把条目的参数**复制**到服务端（`server set s1 --inbound cdn-ws`，或服务端表单中的「Xray 入站」字段）。服务端只把条目名称作为说明信息保存（「复制自 cdn-ws」）。
+
+- 之后修改条目（`inbound set`）不会改变已复制它的服务端。`inbound set` 会列出这些服务端（JSON 中的 `copied_by`）；要使用新参数，请重新复制：`server set s1 --inbound cdn-ws`。
+- 删除条目同样不会改变服务端，它们保留各自的副本。
+- `server set s1 --inbound auto` 让服务端恢复为自动 VLESS + REALITY 入站（之前的 REALITY 密钥会保留）。
+- 如果条目设置了 `port`，复制时也会设置服务端的 Xray 端口，除非同一条命令中给出了 `--xray-port`。常规的端口检查同样适用（不能与服务端口或其它服务端冲突）。
+
+### 协议、传输方式与安全层
+
+| 协议 | 安全层（第一个为默认） | 传输方式（第一个为默认） | 服务端需要提供 | 留空时自动生成 |
+|---|---|---|---|---|
+| VLESS | `reality` | `tcp`、`xhttp`、`grpc` | 无（目标默认 `www.microsoft.com:443`） | UUID、REALITY 密钥对、short ID、路径 / gRPC 服务名 |
+| VLESS | `tls` | `tcp`、`ws`、`httpupgrade`、`xhttp`、`grpc` | `cert_file`、`key_file` | UUID、路径 / 服务名 |
+| VLESS | `none`（仅限内网 / 测试） | `tcp`、`ws`、`httpupgrade`、`xhttp`、`grpc` | - | UUID、路径 / 服务名 |
+| Trojan | `tls` | `tcp`、`ws`、`httpupgrade`、`xhttp`、`grpc` | `cert_file`、`key_file` | 密码、路径 / 服务名 |
+| Trojan | `none`（仅限内网 / 测试） | `tcp`、`ws`、`httpupgrade`、`xhttp`、`grpc` | - | 密码、路径 / 服务名 |
+| VMess | `none` 或 `tls` | `tcp`、`ws`、`xhttp` | `tls` 时：`cert_file`、`key_file` | UUID、路径 |
+| Shadowsocks 2022 | `none`（协议自带加密） | `tcp` | `method`（默认 `2022-blake3-aes-128-gcm`；另有 `2022-blake3-aes-256-gcm`、`2022-blake3-chacha20-poly1305`） | 密钥（base64，aes-128 为 16 字节，其余 32 字节） |
+
+所有条目的可选字段：
+
+| 字段 | 含义 |
+|---|---|
+| `port` | 复制此条目的服务端将使用的 Xray TCP 端口（留空 = 沿用服务端的端口） |
+| `path`、`host` | ws / httpupgrade / xhttp 的路径（留空自动生成）和 HTTP Host 头；gRPC 时 `path` 是服务名 |
+| `alpn` | `tls`：`h2` 和/或 `http/1.1`（拒绝 `h3`） |
+| `pin_cert` | `tls`：客户端固定证书的 SHA-256（用于自签名证书，见下文） |
+| `reality_dest`、`reality_server_names`、`reality_private_key`、`reality_short_id` | `reality`：目标 `host:port`、服务器名（默认为目标 host）、x25519 私钥（公钥由它推导）、short ID |
+| `sni`、`fingerprint` | 客户端发送的服务器名和 uTLS 指纹（`tls`：默认取 Host 头；`reality`：须为服务器名之一，默认第一个；指纹默认 `chrome`） |
+| `connect_address`、`connect_port` | 客户端改为连接的地址和端口，代替服务端地址和 Xray 端口（CDN 域名、端口映射） |
+
+### WireGuard 的 UDP 始终经 TCP 传输
+
+与自动入站一样，每个入站库入站都把 WireGuard 的 UDP 承载在 TCP 流中：
+
+- 只提供基于 TCP 的传输方式：原始 TCP、WebSocket、HTTPUpgrade、XHTTP（HTTP/1.1 或 HTTP/2）和 gRPC。不提供 mKCP 和 QUIC，ALPN 中拒绝 `h3`，因此 XHTTP 永远不会协商 HTTP/3。
+- VLESS、VMess 和 Trojan 在其 TCP 流内承载 UDP。
+- Shadowsocks 2022：服务端入站**只接受 TCP**（关闭 Shadowsocks 原生 UDP）。客户端使用 Xray 的 mux（XUDP）经 TCP 承载 UDP；TCP 本身不做多路复用。
+
+所有组合都用真实 xray（26.11.9）做过端到端测试：WireGuard 的 UDP 经 VLESS + REALITY（XHTTP）、VLESS + TLS（WebSocket）、Trojan + TLS（TCP）、带独立连接地址的 VLESS + TLS（XHTTP）、Shadowsocks 2022（三种加密方式，也包括经中转链）以及 VMess（WebSocket）。
+
+### 第 1 步：添加条目
+
+一个使用 XHTTP 传输的 VLESS + REALITY 条目（不需要证书）：
+
+```sh
+sudo advanced-wg inbound add reality-xhttp --protocol vless --network xhttp \
+     --reality-dest www.example.com:443
+```
+
+实际输出（密钥是随机的；`--lang zh` 时字段名为中文）：
+
+```
+Added server inbound reality-xhttp (id fb7867d31b9f).
+ID:                    fb7867d31b9f
+Name:                  reality-xhttp
+Protocol:              vless
+Port:                  (the server's Xray port)
+Network:               xhttp
+Path:                  /8bec91eaaf84
+Security:              reality
+REALITY target:        www.example.com:443
+REALITY server names:  www.example.com
+REALITY public key:    J6HtKTknzkOWWDXOZ30SLBIRuRJumxQWpUgaE2pVsBM
+REALITY short ID:      e5ec438c318033a4
+Credentials:           set (handed to clients when they fetch their config)
+```
+
+`inbound list` 列出整个库，`inbound show 名称` 显示单个条目；凭据和 REALITY 私钥永远不会输出。
+
+### 第 2 步：复制到服务端
+
+```sh
+sudo advanced-wg server set s1 --inbound reality-xhttp
+sudo advanced-wg server show s1      # "Xray: enabled, 8443/tcp, vless + xhttp + reality, ... (copied from: reality-xhttp)"
+```
+
+服务端的 xray 会以新入站重启（入站变更不会在线应用）。固定指向本机 WireGuard 端口的 `freedom` 重定向、`finalRules` 规则和 API 部分与自动入站完全相同。
+
+### 第 3 步：客户端必须重新获取配置
+
+客户端**不会**察觉服务端的 Xray 参数发生了变化。每次修改服务端入站之后（复制条目、`--inbound auto`、更换 Xray 端口、新的 REALITY 密钥、启用 `pin_cert` 时更换证书），请在每个客户端上执行：
+
+```sh
+sudo advanced-wg client fetch c1     # TUI：在客户端页面按 f
+```
+
+需要这样做且服务端已有客户端时，`server set` 会输出提示（JSON 中为 `warnings`）；TUI 会在服务端页面显示该提示。客户端的代理链会保留。
+
+**0.4 之前版本的客户端**只认识基于原始 TCP 的 VLESS。把服务端切换到其它协议或传输方式的入站库入站之前，请先升级这些客户端；使用自动入站的服务端仍可与旧客户端配合使用。
+
+### TLS 证书
+
+使用 `tls` 时，证书（PEM，完整证书链）和私钥是**服务端上的文件**，以路径给出（`--cert-file`、`--key-file`）。Advanced-WG 不负责申请或续期证书，请使用你常用的工具（ACME 客户端、CDN 源站证书、内部 CA）。
+
+- 服务以自身的权限（root / SYSTEM）读取这些文件。`inbound add|set` 在文件暂时无法读取时会给出警告；文件缺失的服务端在启动 xray 时会失败并给出明确的错误（见 `instance status`、`logs`）。
+- xray 在启动时读取这些文件。**续期证书后请重启实例**：`sudo advanced-wg instance restart s1`（例如放在续期工具的部署钩子中）。
+- 客户端用系统信任的根证书和 SNI（默认取 Host 头）校验证书。对于**自签名**证书，请设置 `pin_cert`（`--pin-cert`）：客户端在获取配置时固定证书的 SHA-256，不再按根证书校验。启用 `pin_cert` 后，每次更换证书客户端都必须重新获取配置。不存在“跳过证书校验”的选项。
+
+### 放在 CDN 后面
+
+使用 TLS 之上的 `ws`、`httpupgrade` 或 `xhttp` 时，可以在服务端前面放置 CDN 或反向代理：
+
+```
+客户端 xray --TLS（CDN 证书）--> cdn.example.com:443（CDN）--TLS（源站证书）--> 服务端 Xray :443
+```
+
+1. 创建一个由 CDN 提供服务的域名（此处为 `cdn.example.com`），源站指向服务端。启用 WebSocket 支持（或 CDN 支持 XHTTP 所需的模式）。
+2. 在服务端上放置该域名的证书，并让 CDN **用 TLS** 连接源站（通常称为 “full” 模式）。
+3. Xray 端口使用 CDN 会转发的端口（很多 CDN 只转发固定的几个 HTTPS 端口，例如 443）。
+4. 添加条目，把 CDN 域名同时作为 Host 和**连接地址**，然后复制：
+
+```sh
+sudo advanced-wg inbound add cdn-ws --protocol vless --security tls --network ws \
+     --cert-file /etc/ssl/example/fullchain.pem --key-file /etc/ssl/example/privkey.pem \
+     --host cdn.example.com --connect-address cdn.example.com --port 443
+sudo advanced-wg server set s1 --inbound cdn-ws
+```
+
+此后客户端连接 `cdn.example.com`（端口：`--connect-port`，默认为服务端的 Xray 端口），而不是服务端地址，并以 `cdn.example.com` 作为 SNI 和 Host。注意：
+
+- 只有 Xray 流量经过 CDN。客户端仍然直接（或经其代理链）从服务端的**服务端口**获取配置，因此 7600/tcp 必须保持可达。
+- 不要在 CDN 后面使用 `pin_cert`：客户端看到的是 CDN 的证书，而不是源站证书。
+- `connect_address` 不用 CDN 也可以使用，例如服务端可通过另一个名称访问，或经过端口映射（`--connect-port`）。
+
+### Shadowsocks 2022 与 VMess
+
+```sh
+sudo advanced-wg inbound add ss2022 --protocol shadowsocks --method 2022-blake3-aes-256-gcm
+sudo advanced-wg inbound add vmess-ws --protocol vmess --network ws
+```
+
+两者都自带加密，因此允许使用安全层 `none`（VMess 也可以用 `tls`）。Shadowsocks 密钥按加密方式所需的长度自动生成；在 TUI 中修改条目的加密方式时会生成新密钥。
+
+### 明文连接不能用于公网地址
+
+安全层为 `none` 的 VLESS 和 Trojan 以明文传输数据流。与自动入站的 `--xray-security none` 一样，保存这类条目时会给出警告，并且除非服务器地址是内网地址（局域网、回环、CGNAT、`localhost`、`.lan` 等，见[不带加密层的 Xray](#不带加密层的-xray)），客户端会拒绝使用它。凡是可以从互联网访问的场景，请使用 `reality` 或 `tls`。
+
+### 在终端界面中
+
+1. 在主界面打开**服务端入站**（`i`）。`n` 添加条目，`enter`/`e` 编辑，`v` 查看详情（密钥只显示开头），`d` 删除。
+2. 表单只显示所选协议、安全层和传输方式相关的字段。凭据、密钥和路径留空即自动生成。保存后会显示警告（证书文件无法读取、明文）。
+3. 打开一个服务端并按 `e`。开启「启用 Xray」后，**Xray 入站**字段提供「自动 REALITY（默认）」和入站库中的每个条目；已经持有副本的服务端还会提供「保留当前副本（……复制自 名称）」，并默认选中它。选择某个条目，保存时即复制；只有选择自动 REALITY 时才显示 REALITY 相关字段。
+4. 如果服务端已有客户端且其参数发生了变化，服务端页面会提示每个客户端都必须重新获取配置；在每个客户端页面按 `f`。
+
+服务端页面会显示入站（「Xray」）及其来源（「Xray 入站：复制自 ……」）；客户端页面会显示它收到的协议和传输方式。
+
+---
+
+## 7. 教程 E - 用 apply 和 export 做声明式配置
 
 `advanced-wg apply -f network.yaml` 让当前配置与一个 YAML 文件保持一致；`advanced-wg export` 以同样的格式导出当前配置。带注释的完整示例见 [examples/network.yaml](../examples/network.yaml)。
 
@@ -528,7 +726,8 @@ sudo advanced-wg client set c1 --chain ""                      # 恢复为不经
 - `settings`：xray 日志级别和语言（路径留空表示自动检测）；
 - `servers`：`edge-server`，包括所有端口、网段、`autostart: true` 和 REALITY 设置；机密字段都被注释掉了，因此新建的服务端会自行生成；
 - `clients`：`laptop` 用 `join` 接入串加入并设置 `fetch: true`；`office` 逐项写出字段，使用 `token_file`、`mode: xray` 和两跳的 `chain: [hop-link, hop-socks]`；
-- `nodes`：`hop-link` 写成分享链接，`hop-socks` 逐项写出字段。
+- `nodes`：`hop-link` 写成分享链接，`hop-socks` 逐项写出字段；
+- `inbounds`：三个服务端入站库条目（`reality-xhttp`、放在 CDN 后面的 `cdn-ws`、`ss2022`）；`edge-server` 保持自动 REALITY 入站，被注释掉的 `inbound: cdn-ws` 演示了如何复制条目。
 
 通常一台机器只运行服务端或只运行客户端，示例中把两者都列了出来。
 
@@ -538,12 +737,15 @@ sudo advanced-wg client set c1 --chain ""                      # 恢复为不经
 advanced-wg apply -f network.yaml --dry-run
 ```
 
-在空数据目录上对示例文件执行的真实输出（`office` 的令牌改为通过 `token_env` 提供）：
+在空数据目录上对示例文件执行的真实输出（`office` 的令牌改为通过 `token_env` 提供；前面还会先输出两条警告，说明 `cdn-ws` 的示例证书文件无法读取）：
 
 ```
 Planned changes (dry run, nothing was changed):
   create node hop-link
   create node hop-socks
+  create inbound reality-xhttp
+  create inbound cdn-ws
+  create inbound ss2022
   create server edge-server
   create client laptop
   create client office
@@ -554,19 +756,20 @@ Planned changes (dry run, nothing was changed):
 
 ### 规则
 
-- 服务端、客户端和节点**按名称匹配**（不区分大小写）。尚不存在的条目会被创建。
+- 服务端、客户端、节点和服务端入站**按名称匹配**（不区分大小写）。尚不存在的条目会被创建。
 - 文件中**没有写的字段保持不变**（新建条目时取默认值）。同一个文件重复应用不会产生任何变化（**幂等**）。
-- 所有变更在**一个事务**中完成：只要有一个条目无效，就什么都不改。应用顺序为 settings、nodes、servers、clients，因此客户端的代理链可以引用同一文件中定义的节点。
-- `--dry-run` 只输出计划的变更（文本格式，或加 `--json`）。`--prune` 还会删除文件中没有的实例和节点（运行中的实例会先停止）。可以用 `--prune --dry-run` 先看看会删除什么。
+- 所有变更在**一个事务**中完成：只要有一个条目无效，就什么都不改。应用顺序为 settings、nodes、inbounds、servers、clients，因此客户端的代理链可以引用同一文件中定义的节点，服务端也可以复制同一文件中定义的入站。
+- `--dry-run` 只输出计划的变更（文本格式，或加 `--json`）。`--prune` 还会删除文件中没有的实例、节点和服务端入站（运行中的实例会先停止；服务端保留已删除入站的副本）。可以用 `--prune --dry-run` 先看看会删除什么。
 - 未知字段会连同行号一起报错；每个文件只允许一个 YAML 文档。
 - 客户端的 `join` 接入串会填入 `server`、`api_port`、`token` 和 `fingerprint`；显式写出的字段优先于接入串。
 - 客户端令牌可以直接写（`token`），从文件读取（`token_file`，路径相对于 YAML 文件），或从环境变量读取（`token_env`），三者只能选一。`token_file` / `token_env` 由命令行在把文件发送给服务之前解析。
 - 节点可以写成分享链接（`link`；条目名称会覆盖链接中的名称，旁边显式写出的字段会覆盖链接中的值），也可以逐项写字段。客户端的代理链按名称引用节点。
+- 服务端的 `xray.inbound: 名称` 在每次 apply 时都会重新复制该条目；`export` 把服务端的副本以 `xray.inbound_copy` 的形式内联写出（见 [servers](#servers)）。
 - `-f -` 表示从标准输入读取文件。
 
 ### 机密信息与服务端迁移
 
-**机密信息**（令牌、私钥、TLS 证书和私钥、REALITY 私钥和 short ID、Xray UUID、服务端的 peers、节点的 UUID 和密码）只有 `export --include-secrets` 才会导出。文件中包含它们时会被应用，并由它们推导出公开值（WireGuard 公钥、证书指纹、REALITY 公钥）；不包含时保留现有值（新建的服务端会自行生成）。
+**机密信息**（令牌、私钥、TLS 证书和私钥、REALITY 私钥和 short ID、Xray UUID、服务端的 peers、节点的 UUID 和密码、服务端入站的 UUID、密码、REALITY 私钥和 short ID）只有 `export --include-secrets` 才会导出。文件中包含它们时会被应用，并由它们推导出公开值（WireGuard 公钥、证书指纹、REALITY 公钥）；不包含时保留现有值（新建的服务端会自行生成）。
 
 借此可以**把服务端以相同身份迁移到另一台机器**：
 
@@ -579,13 +782,13 @@ sudo advanced-wg apply -f s1-full.yaml
 sudo advanced-wg instance start s1
 ```
 
-只要地址（DNS 域名）指向新机器，现有客户端凭已固定的指纹和密钥即可继续使用。这样导出的文件含有私钥，请妥善保管，用完即删。
+只要地址（DNS 域名）指向新机器，现有客户端凭已固定的指纹和密钥即可继续使用（导出内容也包含服务端所复制入站的凭据；`cert_file` / `key_file` 指向的证书文件需要另行复制）。这样导出的文件含有私钥，请妥善保管，用完即删。
 
 不带 `--include-secrets` 的普通 `export` 不含机密，可以放进版本库，作为网络配置的文档。
 
 ---
 
-## 7. 使用终端界面
+## 8. 使用终端界面
 
 ```sh
 advanced-wg                 # 打开 TUI（连接到服务）
@@ -602,10 +805,11 @@ advanced-wg --lang zh       # 界面语言 en | zh（TUI 中按 L 切换）
 
 ### 各个界面
 
-- **主界面：** 实例列表，以及“服务”和“设置”两个条目。
-- **服务端：** 状态、端口、已注册客户端列表（`up/down` 选择，`x` 移除）、接入信息（`i`：令牌、指纹、接入串、需放行的端口）、重置令牌（`t`）、日志（`l`）。
-- **客户端：** 状态、服务器、连接方式、代理链、已获取的配置；连接/断开、获取配置、切换直连/Xray（`m`）。
-- **节点库：** 导入链接（多行文本框，`ctrl+s` 导入）、订阅、手动添加、编辑、分享链接、测延迟。
+- **主界面：** 实例列表，以及“中转节点”“服务端入站”“服务”和“设置”四个条目。
+- **服务端：** 状态、端口、Xray 入站及其来源（自动 REALITY 或“复制自”某个入站库条目）、已注册客户端列表（`up/down` 选择，`x` 移除）、接入信息（`i`：令牌、指纹、接入串、需放行的端口）、重置令牌（`t`）、日志（`l`）。服务端表单（`e`）中有“Xray 入站”字段（见[教程 D](#在终端界面中)）。
+- **客户端：** 状态、服务器、连接方式、代理链、已获取的配置（包括服务端 Xray 入站的协议和传输方式）；连接/断开、获取配置、切换直连/Xray（`m`）。
+- **中转节点：** 客户端使用的节点库；导入链接（多行文本框，`ctrl+s` 导入）、订阅、手动添加、编辑、分享链接、测延迟。
+- **服务端入站：** 服务端入站库；添加、编辑、详情（密钥只显示开头）、删除。表单只显示所选协议、安全层和传输方式相关的字段。
 - **服务：** 服务是否已安装、是否在运行；安装、启动、停止、重启。
 - **设置：** 语言、xray 路径、wg-quick / wireguard.exe 路径、wg 路径、Xray 日志级别。界面上还会显示检测到的数据目录、xray 路径和版本，以及 WireGuard 工具（“已找到”或错误原因）。服务模式下，这些路径由服务进程检查和使用。
 - **日志查看：** 实例日志，自动跟随新内容。
@@ -613,18 +817,21 @@ advanced-wg --lang zh       # 界面语言 en | zh（TUI 中按 L 切换）
 ### 典型流程
 
 1. **服务端机器**：按 `n` 新建服务端 -> 保存 -> `s` 启动 -> `i` 查看接入信息（令牌、指纹、接入串、需放行的端口）。
-2. **客户端机器**：按 `c` 新建客户端 -> 填写服务器地址、服务端口、令牌（指纹可选）-> 保存后自动获取配置 -> `s` 连接。
-3. **链路上 UDP 受限时**：在客户端详情页按 `m` 切换为「Xray 代理」；如需中转，在主界面 `x` 进入节点库添加中转节点，并在客户端中选为代理链。
+2. **客户端机器**：按 `c` 新建客户端 -> 填写服务器地址（或粘贴接入串）、服务端口、令牌（指纹可选）-> 保存后自动获取配置。
+3. **代理链（可选）**：在主界面按 `x` 进入「中转节点」添加节点，然后在客户端页面按 `e`，把「连接方式」设为「Xray 代理」，并在「代理链」中选择一个或多个节点（选择顺序即跳点顺序），保存。
+4. **连接**：在客户端页面按 `s`。随时可以按 `m` 在直连和 Xray 之间切换。
+5. **其它服务端入站（可选）**：在服务端机器上按 `i` 进入「服务端入站」添加条目，并在服务端表单的「Xray 入站」字段中选择它；然后在每个客户端页面按 `f` 重新获取配置。
 
 ### 快捷键
 
 | 页面 | 按键 |
 |---|---|
 | 启动界面（服务未运行） | `up/down` 选择、`enter` 执行、`s` 启动已安装的服务、`i` 安装、`e` 嵌入模式、`r` 重新连接、`q` 退出 |
-| 主界面 | `up/down`（或 `k/j`）选择、`enter` 打开、`n` 新建服务端、`c` 新建客户端、`s` 启停、`d` 删除、`x` 节点库、`L` 切换语言、`q` 退出；「服务」和「设置」条目用 `enter` 打开 |
+| 主界面 | `up/down`（或 `k/j`）选择、`enter` 打开、`n` 新建服务端、`c` 新建客户端、`s` 启停、`d` 删除、`x` 中转节点、`i` 服务端入站、`L` 切换语言、`q` 退出；「服务」和「设置」条目用 `enter` 打开 |
 | 服务端 | `s` 启停、`e` 编辑、`i` 接入信息、`t` 重置令牌、`up/down` 选择客户端、`x` 移除客户端、`l` 日志、`esc` 返回 |
 | 客户端 | `s` 连接/断开、`f` 获取配置、`m` 切换直连/Xray、`e` 编辑、`l` 日志、`esc` 返回 |
-| 节点库 | `a` 导入链接、`u` 订阅、`n` 手动添加、`enter`/`e` 编辑、`v` 分享链接、`t` 测延迟、`d` 删除、`esc` 返回 |
+| 中转节点 | `a` 导入链接、`u` 订阅、`n` 手动添加、`enter`/`e` 编辑、`v` 分享链接、`t` 测延迟、`d` 删除、`esc` 返回 |
+| 服务端入站 | `n` 添加、`enter`/`e` 编辑、`v` 详情、`d` 删除、`esc` 返回 |
 | 服务 | `i` 安装、`s` 启动、`t` 停止、`r` 重启、`esc` 返回 |
 | 日志查看 | `up/down/pgup/pgdn` 滚动、`g`/`G` 顶部/底部、`esc` 返回 |
 | 表单 | `tab/up/down` 切换字段、`left/right/空格` 选择、`enter` 下一项/提交、`ctrl+s` 保存、`esc` 取消 |
@@ -634,7 +841,7 @@ advanced-wg --lang zh       # 界面语言 en | zh（TUI 中按 L 切换）
 
 ---
 
-## 8. 日常运维
+## 9. 日常运维
 
 ### 日志
 
@@ -724,7 +931,7 @@ sudo advanced-wg instance disable c1     # 不随服务启动
 
 ---
 
-## 9. 命令行参考
+## 10. 命令行参考
 
 ```
 advanced-wg [全局参数]                          打开 TUI
@@ -732,7 +939,7 @@ advanced-wg [全局参数] <命令> [参数]            执行命令（绝不弹
 advanced-wg help [命令]  |  advanced-wg <命令> --help
 ```
 
-命令从不提问，可以放心用在脚本里。破坏性操作必须加 `--yes`。实例和节点既可以用**名称**也可以用 **ID** 指定；如果一个名称匹配到多项，请改用 ID（`instance list` / `node list` 中可以看到）。`server|client create` 加上 `--if-not-exists` 后，脚本可以重复执行：条目已存在时会输出它并以 0 退出。
+命令从不提问，可以放心用在脚本里。破坏性操作必须加 `--yes`。实例、节点和服务端入站既可以用**名称**也可以用 **ID** 指定；如果一个名称匹配到多项，请改用 ID（`instance list` / `node list` / `inbound list` 中可以看到）。`server|client create` 加上 `--if-not-exists` 后，脚本可以重复执行：条目已存在时会输出它并以 0 退出。
 
 ### 全局参数与环境变量
 
@@ -768,11 +975,12 @@ advanced-wg server remove-peer 名称 客户端 --yes [--no-wait] [--json]
 | `--wg-port 端口` | WireGuard UDP 端口 | 51820 |
 | `--subnet CIDR` | VPN 网段（服务端为 `.1`） | 10.66.0.0/24 |
 | `--mtu N` | MTU | 1420 |
-| `--xray` / `--no-xray` | 启用或停用 Xray（VLESS over TCP）入站 | 启用 |
+| `--xray` / `--no-xray` | 启用或停用 Xray 入站 | 启用 |
 | `--xray-port 端口` | Xray TCP 端口 | 8443 |
-| `--xray-security S` | `reality` 或 `none`（仅限内网/测试） | reality |
-| `--reality-dest 主机:端口` | REALITY 目标（真实的 TLS 1.3 站点） | www.microsoft.com:443 |
-| `--reality-sni 名称` | REALITY 服务器名 | www.microsoft.com |
+| `--inbound 名称\|ID\|auto` | 把[服务端入站库](#inbound)中的条目复制到服务端，或用 `auto` 表示自动 VLESS + REALITY 入站；条目自带端口时会设置 Xray 端口，除非给出了 `--xray-port` | auto |
+| `--xray-security S` | 自动入站：`reality` 或 `none`（仅限内网/测试） | reality |
+| `--reality-dest 主机:端口` | 自动入站：REALITY 目标（真实的 TLS 1.3 站点） | www.microsoft.com:443 |
+| `--reality-sni 名称` | 自动入站：REALITY 服务器名 | www.microsoft.com |
 | `--autostart[=false]` | 随服务启动 | false |
 | `--if-not-exists` | （`create`）服务端已存在时输出它并以 0 退出 | |
 
@@ -819,7 +1027,53 @@ advanced-wg node test 节点 [--json]       TCP 连接延迟
 advanced-wg node delete 节点 --yes [--json]
 ```
 
-字段（与 TUI 节点表单一一对应）：`--name`、`--protocol`（vless | vmess | trojan | shadowsocks | socks | http）、`--address`、`--port`、`--uuid`、`--password`、`--username`、`--method`、`--alter-id`、`--flow`、`--network`（tcp | ws | grpc | httpupgrade | xhttp）、`--security`（none | tls | reality）、`--sni`、`--alpn`、`--fingerprint`、`--public-key`、`--short-id`、`--spider-x`、`--path`、`--host`、`--allow-insecure[=false]`。修改节点会同步更新所有正在使用它的运行中客户端。
+字段（与 TUI 节点表单一一对应）：`--name`、`--protocol`（vless | vmess | trojan | shadowsocks | socks | http）、`--address`、`--port`、`--uuid`、`--password`、`--username`、`--method`、`--alter-id`、`--flow`、`--network`（tcp | ws | grpc | httpupgrade | xhttp）、`--security`（none | tls | reality）、`--sni`、`--alpn`、`--fingerprint`、`--public-key`、`--short-id`、`--spider-x`、`--path`、`--host`、`--allow-insecure[=false]`。修改节点会同步更新所有正在使用它的运行中客户端。节点只用作中转跳点；服务端入站有独立的命令组（见下文），不能与节点相互转换。
+
+### inbound
+
+```
+advanced-wg inbound add|create [名称] --protocol 协议 [字段] [--json]
+advanced-wg inbound set|update 入站 [字段] [--json]
+advanced-wg inbound list|ls [--json]
+advanced-wg inbound show|info 入站 [--json]      （不显示凭据和 REALITY 私钥）
+advanced-wg inbound delete|rm 入站 --yes [--json]
+advanced-wg server create|set 名称 --inbound 入站|auto
+```
+
+服务端入站库（见[教程 D](#6-教程-d---服务端入站库)）。`入站` 可以是名称或 ID。服务端复制条目：`inbound set` 和 `inbound delete` 不会改变已复制它的服务端（`inbound set` 会列出这些服务端）。退出码：字段或组合无效为 2，条目不存在为 3，名称重复为 8。
+
+| 字段 | 含义 |
+|---|---|
+| `--name 名称` | 条目名称（唯一，不区分大小写；`auto` 为保留名称） |
+| `--protocol 协议` | `vless`、`vmess`、`trojan` 或 `shadowsocks` |
+| `--port 端口` | 复制此条目的服务端将使用的 Xray TCP 端口（`0` 或不写：沿用服务端的 `--xray-port`） |
+| `--uuid ID` | vless / vmess 用户 ID（不写则自动生成） |
+| `--password 密码` | trojan 密码，或 base64 编码的 Shadowsocks 2022 密钥（不写则自动生成） |
+| `--method 方式` | `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm` 或 `2022-blake3-chacha20-poly1305` |
+| `--network 传输` | `tcp`、`ws`、`httpupgrade`、`xhttp` 或 `grpc`（可用值取决于协议和安全层） |
+| `--path 路径` | ws / httpupgrade / xhttp 的路径，或 gRPC 服务名（不写则自动生成） |
+| `--host 主机` | HTTP Host 头（ws / httpupgrade / xhttp） |
+| `--security 安全层` | `none`、`tls` 或 `reality` |
+| `--cert-file 文件`、`--key-file 文件` | `tls`：服务端上的 PEM 证书和私钥文件 |
+| `--alpn 列表` | `tls`：`h2` 和/或 `http/1.1`（拒绝 `h3`） |
+| `--pin-cert[=false]` | `tls`：客户端固定证书的 SHA-256（用于自签名证书） |
+| `--reality-dest 主机:端口` | `reality`：目标（默认 `www.microsoft.com:443`） |
+| `--reality-server-names 列表` | `reality`：逗号分隔的服务器名（默认为目标 host） |
+| `--reality-private-key 私钥` | `reality`：x25519 私钥（不写则自动生成；公钥由它推导） |
+| `--reality-short-id 十六进制` | `reality`：short ID（不写则自动生成） |
+| `--connect-address 主机` | 客户端改为连接的地址，代替服务端地址（例如 CDN 域名） |
+| `--connect-port 端口` | 客户端连接的端口（默认为服务端的 Xray 端口） |
+| `--sni 名称` | 客户端发送的服务器名（`tls`：默认取 Host 头；`reality`：须为服务器名之一） |
+| `--fingerprint 指纹` | 客户端使用的 uTLS 指纹（默认 `chrome`） |
+
+`inbound list` 的实际输出：
+
+```
+NAME           PROTOCOL     NETWORK  SECURITY  PORT  CONNECT ADDRESS  ID
+cdn-ws         vless        ws       tls       443   cdn.example.com  917aa1ef88de
+ss2022         shadowsocks  tcp      none      -     -                71f2240c41c3
+reality-xhttp  vless        xhttp    reality   -     -                fb7867d31b9f
+```
 
 ### instance、logs、settings
 
@@ -872,7 +1126,7 @@ install、uninstall 和 service 的说明见[安装选项](#安装选项)。
 
 ### JSON 输出
 
-查询类和修改类命令都支持 `--json`。下面的格式是**稳定的**：以后可能增加字段，但已有字段的名称和含义不变。时间均为 RFC 3339 格式；标注 "omitted if empty" 的字段在取零值时省略。输出中绝不包含 WireGuard 私钥、预共享密钥、TLS 私钥、REALITY 私钥或客户端接入令牌（只有 `server show` 会输出服务端自己的接入令牌，因为客户端加入时需要它）。错误不以 JSON 输出：以 `error: <消息>` 的形式写到 stderr，并通过退出码体现。
+查询类和修改类命令都支持 `--json`。下面的格式是**稳定的**：以后可能增加字段，但已有字段的名称和含义不变。时间均为 RFC 3339 格式；标注 "omitted if empty" 的字段在取零值时省略。输出中绝不包含 WireGuard 私钥、预共享密钥、TLS 私钥、REALITY 私钥或客户端接入令牌（只有 `server show` 会输出服务端自己的接入令牌，因为客户端加入时需要它）。服务端入站的凭据（UUID、密码、Shadowsocks 密钥、REALITY 私钥）同样不会输出。错误不以 JSON 输出：以 `error: <消息>` 的形式写到 stderr，并通过退出码体现。
 
 ```
 Status      {"running": bool, "busy": bool, "since": time (omitted if empty),
@@ -886,19 +1140,31 @@ Instance    {"id", "name", "kind": "server"|"client", "interface", "auto_start":
             (instance list = [Instance]; instance status NAME = Instance, without NAME = [Instance])
 
 Server      {"api_port", "wg_port", "subnet", "mtu", "public_key", "token", "fingerprint",
-             "xray": {"enabled": bool, "port", "security": "reality"|"none", "reality_dest",
-                      "reality_sni", "reality_public_key", "reality_short_id"}
-                     (all but "enabled" omitted if empty),
+             "xray": {"enabled": bool, "port", "security": "reality"|"none"|"tls", "reality_dest",
+                      "reality_sni", "reality_public_key", "reality_short_id",
+                      "inbound": CopiedInbound}
+                     (all but "enabled" omitted if empty; the reality_* fields describe the
+                      automatic inbound and are omitted when the server uses a copied inbound),
              "peers": int,
              "firewall_ports": [{"port", "protocol": "tcp"|"udp", "purpose": "service"|"wireguard"|"xray"}],
              "join_url_template": "advwg://<token>@<public-address>:<api_port>?fp=<sha256>"}
+
+CopiedInbound  (a server inbound library entry copied into the server; omitted while the
+               server uses the automatic VLESS + REALITY inbound)
+            {"protocol": "vless"|"vmess"|"trojan"|"shadowsocks",
+             "network": "tcp"|"ws"|"httpupgrade"|"xhttp"|"grpc", "security": "none"|"tls"|"reality",
+             "method", "path", "host", "sni", "cert_file", "key_file", "pin_cert": bool,
+             "reality_dest", "reality_server_names", "reality_public_key", "reality_short_id",
+             "connect_address", "connect_port", "copied_from"}   (optional fields omitted if empty)
 
 Client      {"server_host", "api_port", "fingerprint" (omitted if empty), "has_token": bool,
              "mode": "direct"|"xray", "local_port", "chain": [{"id", "name"}], "public_key",
              "fetched": bool, "address" (omitted until fetched),
              "received": {"address", "server_ip", "subnet", "server_public_key", "wg_port",
-                          "mtu", "keepalive", "xray": {"port", "protocol", "security", "sni"}
-                          (omitted if the server has no Xray), "fetched_at"} (omitted until fetched)}
+                          "mtu", "keepalive", "xray": {"port", "protocol", "security", "sni",
+                          "network", "connect_address", "connect_port"} (omitted if the server
+                          has no Xray; sni, network and connect_* omitted if empty),
+                          "fetched_at"} (omitted until fetched)}
 
 Apply       {"instance": name, "running": bool, "waited": bool, "in_sync": bool,
              "desired_generation", "applied_generation",
@@ -910,10 +1176,11 @@ Mutation    server create|set, client create|set|fetch, instance enable|disable:
             {"instance": Instance (with details), "created": bool (create only; false when
              --if-not-exists found it), "fetch": {"message", "address", "pinned": bool,
              "fingerprint"} (fetch only), "apply": Apply (omitted if not applicable),
-             "warnings": [string] (omitted if none)}
+             "warnings": [string] (omitted if none; server set adds a note when the clients
+             must fetch their config again)}
 
-Action      instance start|stop|restart|delete, node delete:
-            {"action": "start"|"stop"|"restart"|"delete", "kind": "server"|"client"|"node",
+Action      instance start|stop|restart|delete, node delete, inbound delete:
+            {"action": "start"|"stop"|"restart"|"delete", "kind": "server"|"client"|"node"|"inbound",
              "id", "name", "status": Status (start/stop/restart only)}
 
 server join-url      {"url", "host", "port", "fingerprint"}
@@ -933,10 +1200,22 @@ node set             {"node": Node, "apply": [Apply] (running clients using the 
 node link            {"id", "name", "link"}
 node test            {"id", "name", "ok": bool, "latency_ms": float, "error": string}
 
+Inbound     {"id", "name", "protocol": "vless"|"vmess"|"trojan"|"shadowsocks", "port" (0 = the
+             server's Xray port, omitted), "method", "network", "path", "host",
+             "security": "none"|"tls"|"reality", "cert_file", "key_file", "alpn",
+             "pin_cert": bool, "reality_public_key", "reality_dest", "reality_server_names",
+             "reality_short_id", "connect_address", "connect_port", "sni", "fingerprint",
+             "has_credentials": bool}   (optional fields omitted if empty; the UUID,
+                                         password/key and REALITY private key are never shown)
+            inbound list = [Inbound]; inbound show = Inbound
+inbound add|set      {"inbound": Inbound, "warnings": [string] (e.g. a certificate file that
+                      cannot be read), "copied_by": [server name] (set only: servers holding an
+                      earlier copy, which they keep; omitted if none)}
+
 settings show|set    {"xray_path", "wg_quick_path", "wg_path", "xray_log_level", "language"}
                      (empty paths mean auto-detect)
 apply                {"dry_run": bool, "changes": [{"action": "create"|"update"|"delete"|"fetch",
-                      "kind": "server"|"client"|"node"|"settings", "name", "fields": [yaml field
+                      "kind": "server"|"client"|"node"|"inbound"|"settings", "name", "fields": [yaml field
                       names] (omitted if none)}], "warnings": [string],
                       "apply": [Apply] (running instances, omitted if none)}
 export               the network.yaml document as JSON (same field names)
@@ -955,9 +1234,9 @@ until advanced-wg instance status c1 --json | jq -e '.status.in_sync' >/dev/null
 
 ---
 
-## 10. network.yaml 参考
+## 11. network.yaml 参考
 
-文件最多有四个顶层键：`settings`、`servers`、`clients`、`nodes`。标注“机密”的字段只有 `export --include-secrets` 才会导出。规则见[教程 D](#6-教程-d---用-apply-和-export-做声明式配置)。
+文件最多有五个顶层键：`settings`、`servers`、`clients`、`nodes`、`inbounds`。标注“机密”的字段只有 `export --include-secrets` 才会导出。规则见[教程 E](#7-教程-e---用-apply-和-export-做声明式配置)。
 
 ### settings
 
@@ -980,11 +1259,13 @@ until advanced-wg instance status c1 --json | jq -e '.status.in_sync' >/dev/null
 | `subnet` | VPN 网段；服务端为 `.1` |
 | `mtu` | MTU |
 | `autostart` | 随服务启动 |
-| `xray.enabled` | 接受经 Xray（VLESS）承载的 WireGuard |
+| `xray.enabled` | 接受经 Xray 承载的 WireGuard |
 | `xray.port` | Xray TCP 端口 |
-| `xray.security` | `reality` 或 `none`（仅限内网/测试） |
-| `xray.reality_dest` | REALITY 目标 `主机:端口`（真实的 TLS 1.3 站点） |
-| `xray.reality_sni` | REALITY 服务器名 |
+| `xray.security` | 自动入站：`reality` 或 `none`（仅限内网/测试） |
+| `xray.reality_dest` | 自动入站：REALITY 目标 `主机:端口`（真实的 TLS 1.3 站点） |
+| `xray.reality_sni` | 自动入站：REALITY 服务器名 |
+| `xray.inbound` | 要复制到服务端的 `inbounds:` 条目名称，或 `auto` 表示自动 VLESS + REALITY 入站。每次 apply 都会重新复制该条目，因此服务端与文件中写的条目保持一致 |
+| `xray.inbound_copy` | 以内联形式写出的服务端入站副本：`from`（来源条目名称，仅作说明）加上 [inbounds](#inbounds) 条目中除 `name` 和 `port` 以外的字段（端口为 `xray.port`）。没有写的字段保留当前副本的值。`export` 总是写成这种形式；`inbound` 与 `inbound_copy` 只能给出一个 |
 | `token` | 机密：客户端使用的接入令牌 |
 | `private_key` | 机密：WireGuard 私钥（base64） |
 | `tls_cert`、`tls_key` | 机密：配置下发服务的 PEM 证书和私钥 |
@@ -1026,6 +1307,29 @@ until advanced-wg instance status c1 --json | jq -e '.status.in_sync' >/dev/null
 | `public_key`、`short_id`、`spider_x` | REALITY 参数 |
 | `path`、`host` | 传输路径和 Host 头 |
 
+### inbounds
+
+服务端入站库（见[教程 D](#6-教程-d---服务端入站库)）。它与 `nodes:` 相互独立；条目不能用作中转节点，反之亦然。`--prune` 会删除文件中没有的条目；服务端保留各自的副本。
+
+| 字段 | 含义 |
+|---|---|
+| `name` | 条目名称（匹配依据；`auto` 为保留名称） |
+| `protocol` | `vless`、`vmess`、`trojan` 或 `shadowsocks` |
+| `port` | 复制此条目的服务端将使用的 Xray TCP 端口（不写：沿用服务端的 `xray.port`） |
+| `uuid` | 机密：vless / vmess 用户 ID（新建时不写则自动生成） |
+| `password` | 机密：trojan 密码，或 Shadowsocks 2022 密钥（base64） |
+| `method` | Shadowsocks 2022 加密方式 |
+| `network` | `tcp`、`ws`、`httpupgrade`、`xhttp` 或 `grpc` |
+| `path`、`host` | 传输路径（gRPC 时为服务名）和 HTTP Host 头 |
+| `security` | `none`、`tls` 或 `reality` |
+| `cert_file`、`key_file`、`alpn`、`pin_cert` | TLS：服务端上的证书和私钥文件、ALPN（`h2`、`http/1.1`）、证书固定 |
+| `reality_dest`、`reality_server_names` | REALITY 目标和服务器名 |
+| `reality_private_key`、`reality_short_id` | 机密：REALITY 私钥（x25519，base64url）和 short ID |
+| `connect_address`、`connect_port` | 客户端改为连接的地址和端口，代替服务端的地址（CDN） |
+| `sni`、`fingerprint` | 客户端发送的服务器名和 uTLS 指纹 |
+
+允许的组合见[协议、传输方式与安全层](#协议传输方式与安全层)。同一个文件中的应用顺序为 settings、nodes、inbounds、servers、clients，因此服务端可以复制同一文件中定义的条目。
+
 ### 精简示例
 
 ```yaml
@@ -1045,6 +1349,12 @@ servers:
       security: reality
       reality_dest: www.example.com:443
       reality_sni: www.example.com
+  - name: cdn-server
+    api_port: 7601
+    wg_port: 51830
+    subnet: 10.67.0.0/24
+    xray:
+      inbound: cdn-ws                   # 复制下面的入站库条目
 
 clients:
   - name: office
@@ -1059,11 +1369,22 @@ nodes:
     protocol: socks
     address: 203.0.113.20
     port: 1080
+
+inbounds:
+  - name: cdn-ws
+    protocol: vless
+    security: tls
+    network: ws
+    port: 443
+    host: cdn.example.com
+    cert_file: /etc/ssl/example/fullchain.pem
+    key_file: /etc/ssl/example/privkey.pem
+    connect_address: cdn.example.com
 ```
 
 ---
 
-## 11. 内部机制
+## 12. 内部机制
 
 ### 热更新与一致性
 
@@ -1101,11 +1422,12 @@ nodes:
 - 每个客户端独立的预共享密钥；在服务端移除客户端立即生效。
 - `state.json`（含私钥）及所有生成的配置文件权限均为 0600。系统数据目录在 Linux/macOS 上为 0700、属主 root，在 Windows 上通过 ACL 限定为仅 SYSTEM 和 Administrators 可访问。
 - 本地控制 API 默认只接受 root / 管理员（Linux/macOS 上也可在安装时指定一个组），详见[控制端点与权限](#控制端点与权限)。命令行的 JSON 输出中绝不包含私钥或客户端令牌。
-- 服务器地址为公网地址时，不允许使用不带 REALITY 的 Xray（`none`），详见[不带加密层的 Xray](#不带加密层的-xray)。
+- 服务器地址为公网地址时，不允许使用不带加密层的 Xray（自动入站的 `none`，或使用 VLESS / Trojan 且为 `none` 的入站库入站），详见[不带加密层的 Xray](#不带加密层的-xray)。Shadowsocks 2022 和 VMess 自带加密。
+- 使用 TLS 的服务端入站，其证书按客户端信任的根证书校验；自签名证书则按 SHA-256 固定（`pin_cert`）；不存在跳过校验的选项。与自动入站一样，每个入站库入站都经 TCP 承载 WireGuard 的 UDP，并且只能到达服务端本机的 WireGuard 端口。
 
 ---
 
-## 12. 故障排查
+## 13. 故障排查
 
 错误信息以英文输出为例；切换为中文后会显示对应的中文提示。
 
@@ -1119,15 +1441,21 @@ nodes:
 | `certificate fingerprint mismatch! expected ..., got ...`，退出码 **4** | 服务端证书与已固定的不一致：服务端实例被重建过，或连接被人拦截。如果服务端确实换了，请重新获取接入串并重建客户端（或设置 `--fingerprint`）。令牌错误或已被重置时也返回退出码 4；失败 5 次后来源 IP 会被封禁 5 分钟。 |
 | 冲突，退出码 **8**（`an instance named "s1" already exists`、`service port 7600 (TCP) is already used by instance "s1"`、`interface name awg0 is already used by another instance`） | 换一个名称、端口或接口，脚本中可以使用 `--if-not-exists`。同时确认没有其它程序占用该端口。 |
 | 退出码 **5** | 网络不通：无法访问服务端的服务端口（或节点）。检查地址、防火墙和云安全组。 |
+| `经由代理链获取配置失败（本机 -> hop1 [...] -> 服务端 主机:7600）：连接服务端失败: Post "https://主机:7600/v1/register": EOF ...`，退出码 **5** | 客户端设置了代理链，获取配置也经过代理链，而链上某一跳失败了：连接根本没有到达服务端（在服务端或本机按 7600 端口抓包都看不到）。报错会说明第一跳能否建立 TCP 连接。用 `advanced-wg node test 节点` 逐个检查节点，修复或替换（`node set`），或者去掉代理链再获取：`advanced-wg client set 名称 --chain ""`（TUI：按 `e`，取消所有中转节点的勾选），然后 `client fetch 名称`。临时 xray 自己的日志（以 `[代理链 xray]` 开头，至少为 info 级别）在 `advanced-wg logs 名称` 和服务日志中。旧版本在这里只显示 `连接服务端失败: ... EOF`。 |
+| 代理链删不掉：在 TUI 中取消所有节点的勾选并保存后，代理链仍然存在 | 已在 0.4.0 修复。旧版本中，连接服务的 TUI 会把空的代理链当作「未修改」发送。旧版本的绕过办法：`advanced-wg client set 名称 --chain ""`。 |
 | 客户端在运行但没有握手（`server peers` 没有 HANDSHAKE，ping 不通） | 直连模式：服务端的 WireGuard UDP 端口是否已放行、链路上是否被拦截？可以试试 Xray 模式。Xray 模式：Xray TCP 端口是否已放行，两端的 xray 是否在运行（`instance status` 中的 `Xray running`），REALITY 目标站点在服务端能否访问？查看两端的 `advanced-wg logs <名称>`（可用 `settings set --xray-log-level info` 提高详细程度）。客户端是否已在服务端被移除？那就重新获取配置。 |
 | `the server's Xray has no security layer (none), and Xray only allows plain VLESS to private/LAN addresses, but <host> is public ...` | 在服务端启用 REALITY：`advanced-wg server set <名称> --xray-security reality`，然后在客户端 `client fetch`；或者改用内网地址。 |
 | `the change was saved, but applying it failed: ...` / `... did not apply it within 60s`，退出码 1 | 配置已保存，但运行中的实例未能应用。查看 `instance status <名称>`（`last_error`）和 `logs <名称>`；通常 `instance restart <名称>` 即可解决。 |
+| `cannot start xray: TLS certificate file ... cannot be read: ...` | 服务端使用了带 TLS 的入站库入站，而证书或私钥文件缺失，或服务（root / SYSTEM）无法读取。修正路径（`inbound set 名称 --cert-file ...`，再用 `server set 名称 --inbound 名称` 重新复制）或文件权限，然后 `instance restart 名称`。 |
+| 服务端的入站、Xray 端口或证书变化后，客户端连不上了 | 客户端不会察觉服务端的变化：在每个客户端上执行 `advanced-wg client fetch 名称`（TUI：`f`）。0.4 之前版本的客户端无法使用基于原始 TCP 的 VLESS 以外的入站库入站：请升级它们。 |
+| `the server's Xray inbound is Trojan without a security layer (none) ...` | 为服务端选用带 TLS 的入站（`server set 名称 --inbound 入站`），然后 `client fetch`；或者改用内网地址。 |
+| 放在 CDN 后面时 TLS 握手失败或连接被关闭 | 确认 CDN 用 TLS 连接源站（“full” 模式）、转发 WebSocket（或 XHTTP）、使用服务端的 Xray 端口，并且没有启用 `pin_cert`。`inbound show` 中的 Host 和连接地址应为 CDN 域名。 |
 | `sudo: advanced-wg: command not found` | sudo 的 `secure_path` 不含 `/usr/local/bin`：改用 `/usr/local/bin/advanced-wg`，或安装时加 `--group`。 |
 | Windows：刚安装完找不到 `advanced-wg` | 重新打开终端；PATH 的修改只对新进程生效。 |
 
 ---
 
-## 13. 新安装的验证清单
+## 14. 新安装的验证清单
 
 供管理员在真实机器上测试新版本时使用。机器 A 为服务端，机器 B 为客户端；所有步骤都以管理员 / root 身份执行。
 
@@ -1144,11 +1472,12 @@ nodes:
 8. **握手。** 在 A 上 `advanced-wg server peers s1`，能看到 `c1` 有较新的 HANDSHAKE，RX/TX 在增长。
 9. **热切换到 Xray。** 在 B 上执行 `advanced-wg client set c1 --mode xray`：输出中显示 `method: hot update`，接口没有重建，`instance status c1` 显示 `Last apply: hot update`、`Xray running: yes`，ping 不中断。
 10. **在线切换中转链。** 导入一个中转节点（`node import --link ...`），在 `ping 10.66.0.1`（Windows：`ping -t 10.66.0.1`）持续运行时切换代理链：`advanced-wg client set c1 --chain hop1`，稍后再 `--chain ""`。每次切换最多丢一两个 ping。
-11. **崩溃恢复。** 强制结束服务进程，确认服务管理器会把它拉起，并恢复自动启动的实例：
+11. **服务端入站库（可选）。** 在 A 上执行 `advanced-wg inbound add test-xhttp --protocol vless --network xhttp`、`advanced-wg server set s1 --inbound test-xhttp`（如果 Xray 端口变了，记得放行）；输出会提示客户端必须重新获取配置。在 B 上执行 `advanced-wg client fetch c1`，确认 ping 恢复；之后用 `advanced-wg server set s1 --inbound auto` 并再次获取配置，恢复默认。
+12. **崩溃恢复。** 强制结束服务进程，确认服务管理器会把它拉起，并恢复自动启动的实例：
     - Windows：任务管理器 > 详细信息 > `advanced-wg.exe`（用户名为 SYSTEM）> 结束任务，或用 `sc.exe queryex advanced-wg` 查到 PID 后执行 `taskkill /F /PID <pid>`。xray 随之退出（Job 对象）；约 5 秒后服务被重新启动。
     - Linux：`sudo kill -9 $(systemctl show -p MainPID --value advanced-wg)`。xray 随之退出（Pdeathsig）；systemd 在 3 秒后重启服务。
     - macOS：`sudo kill -9 <pid>`（PID 可从 `sudo launchctl print system/com.alanwine.advanced-wg` 中查到）。launchd 会重启服务；残留的 xray 进程在服务启动时根据 PID 文件清理。
     - 然后：`advanced-wg service status` 显示服务重新运行，`advanced-wg instance list` 显示 `s1` / `c1` 在运行（它们都设置了自动启动），隧道正常。
-12. **卸载。** `advanced-wg uninstall`（保留数据）或 `advanced-wg uninstall --purge --yes`（删除数据目录和所有密钥）。确认服务和程序都已删除（Windows 上还有 PATH 条目）。
+13. **卸载。** `advanced-wg uninstall`（保留数据）或 `advanced-wg uninstall --purge --yes`（删除数据目录和所有密钥）。确认服务和程序都已删除（Windows 上还有 PATH 条目）。
 
 欢迎反馈测试结果，尤其是 Linux 和 macOS，这两个平台尚未在真实系统上验证（见[测试状态](../README.zh-CN.md#测试状态)）。

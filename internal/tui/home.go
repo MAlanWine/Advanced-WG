@@ -14,14 +14,15 @@ import (
 )
 
 type homeItem struct {
-	kind string // inst | nodes | service | settings
+	kind string // inst | nodes | inbounds | service | settings
 	inst *config.Instance
 }
 
 type homeScreen struct {
-	cursor int
-	items  []homeItem
-	nodes  int
+	cursor   int
+	items    []homeItem
+	nodes    int
+	inbounds int
 }
 
 func (s *homeScreen) Title() string { return T("Home", "主界面") }
@@ -29,7 +30,7 @@ func (s *homeScreen) Title() string { return T("Home", "主界面") }
 func (s *homeScreen) Help() string {
 	return keys("up/down", T("select", "选择"), "enter", T("open", "打开"), "n", T("new server", "新建服务端"),
 		"c", T("new client", "新建客户端"), "s", T("start/stop", "启动/停止"), "d", T("delete", "删除"),
-		"x", T("nodes", "节点库"), "L", T("中文", "English"), "q", T("quit", "退出"))
+		"x", T("relay nodes", "中转节点"), "i", T("server inbounds", "服务端入站"), "L", T("中文", "English"), "q", T("quit", "退出"))
 }
 
 func (s *homeScreen) refresh(a *App) {
@@ -37,8 +38,8 @@ func (s *homeScreen) refresh(a *App) {
 	for _, in := range a.instances() {
 		s.items = append(s.items, homeItem{kind: "inst", inst: in})
 	}
-	s.items = append(s.items, homeItem{kind: "nodes"}, homeItem{kind: "service"}, homeItem{kind: "settings"})
-	s.nodes = len(a.snap.nodes)
+	s.items = append(s.items, homeItem{kind: "nodes"}, homeItem{kind: "inbounds"}, homeItem{kind: "service"}, homeItem{kind: "settings"})
+	s.nodes, s.inbounds = len(a.snap.nodes), len(a.snap.inbounds)
 	if s.cursor >= len(s.items) {
 		s.cursor = len(s.items) - 1
 	}
@@ -76,6 +77,8 @@ func (s *homeScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 			return a.Push(instanceScreen(it.inst))
 		case "nodes":
 			return a.Push(&nodesScreen{})
+		case "inbounds":
+			return a.Push(&inboundsScreen{})
 		case "service":
 			return a.Push(&serviceScreen{})
 		case "settings":
@@ -87,6 +90,8 @@ func (s *homeScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 		return a.Push(clientForm(a, nil))
 	case "x":
 		return a.Push(&nodesScreen{})
+	case "i":
+		return a.Push(&inboundsScreen{})
 	case "L":
 		next := i18n.ZH
 		if i18n.IsZH() {
@@ -296,9 +301,13 @@ func (s *homeScreen) View(a *App) string {
 		var label, desc string
 		switch it.kind {
 		case "nodes":
-			label = T("Xray Nodes", "Xray 节点库")
-			desc = fmt.Sprintf(T("%d node(s) - relay/upstream nodes for the proxy chain, or saved Xray server profiles",
-				"%d 个节点 - 用于代理链的中转/上游节点，或保存的 Xray 服务器连接信息"), s.nodes)
+			label = T("Relay nodes", "中转节点")
+			desc = fmt.Sprintf(T("%d node(s) - client side: relay/upstream hops for a client's Xray chain",
+				"%d 个节点 - 客户端用：客户端 Xray 代理链中的中转/上游跳点"), s.nodes)
+		case "inbounds":
+			label = T("Server inbounds", "服务端入站")
+			desc = fmt.Sprintf(T("%d profile(s) - server side: Xray inbound profiles a server can copy (auto REALITY stays the default)",
+				"%d 个配置 - 服务端用：可复制到服务端的 Xray 入站配置（默认仍为自动 REALITY）"), s.inbounds)
 		case "service":
 			label = T("Service", "服务")
 			if a.embedded() {

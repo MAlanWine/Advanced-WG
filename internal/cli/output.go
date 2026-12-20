@@ -11,6 +11,7 @@ import (
 	"advancedwg/internal/ctl"
 	"advancedwg/internal/i18n"
 	"advancedwg/internal/wg"
+	"advancedwg/internal/xray"
 )
 
 // The JSON output types below are documented in doc.go. They never contain
@@ -50,6 +51,30 @@ type serverXrayOut struct {
 	RealitySNI       string `json:"reality_sni,omitempty"`
 	RealityPublicKey string `json:"reality_public_key,omitempty"`
 	RealityShortID   string `json:"reality_short_id,omitempty"`
+	// Inbound is the copied server inbound (omitted: the automatic inbound
+	// described by the fields above).
+	Inbound *serverInboundOut `json:"inbound,omitempty"`
+}
+
+// serverInboundOut is a server's copied inbound (no credentials, no private key).
+type serverInboundOut struct {
+	Protocol           string `json:"protocol"`
+	Network            string `json:"network"`
+	Security           string `json:"security"`
+	Method             string `json:"method,omitempty"`
+	Path               string `json:"path,omitempty"`
+	Host               string `json:"host,omitempty"`
+	SNI                string `json:"sni,omitempty"`
+	CertFile           string `json:"cert_file,omitempty"`
+	KeyFile            string `json:"key_file,omitempty"`
+	PinCert            bool   `json:"pin_cert,omitempty"`
+	RealityDest        string `json:"reality_dest,omitempty"`
+	RealityServerNames string `json:"reality_server_names,omitempty"`
+	RealityPublicKey   string `json:"reality_public_key,omitempty"`
+	RealityShortID     string `json:"reality_short_id,omitempty"`
+	ConnectAddress     string `json:"connect_address,omitempty"`
+	ConnectPort        int    `json:"connect_port,omitempty"`
+	CopiedFrom         string `json:"copied_from,omitempty"`
 }
 
 type portOut struct {
@@ -90,10 +115,13 @@ type receivedOut struct {
 }
 
 type xrayRecv struct {
-	Port     int    `json:"port"`
-	Protocol string `json:"protocol"`
-	Security string `json:"security"`
-	SNI      string `json:"sni,omitempty"`
+	Port           int    `json:"port"`
+	Protocol       string `json:"protocol"`
+	Security       string `json:"security"`
+	SNI            string `json:"sni,omitempty"`
+	Network        string `json:"network,omitempty"`
+	ConnectAddress string `json:"connect_address,omitempty"`
+	ConnectPort    int    `json:"connect_port,omitempty"`
 }
 
 type peerOut struct {
@@ -200,7 +228,16 @@ func toServer(sc *config.ServerConfig) *serverOut {
 		PublicKey: sc.PublicKey, Token: sc.Token, Fingerprint: sc.Fingerprint, Peers: len(sc.Peers),
 		FirewallPorts: firewallPorts(sc), JoinURLTemplate: joinTemplate(sc)}
 	o.Xray.Enabled = sc.XrayEnabled
-	if sc.XrayEnabled {
+	if sc.XrayEnabled && sc.XrayInbound != nil {
+		s := sc.XrayInbound
+		o.Xray.Port = sc.XrayPort
+		o.Xray.Security = s.Security
+		o.Xray.Inbound = &serverInboundOut{Protocol: s.Protocol, Network: s.Network, Security: s.Security, Method: s.Method,
+			Path: s.Path, Host: s.Host, SNI: s.SNI, CertFile: s.CertFile, KeyFile: s.KeyFile, PinCert: s.PinCert,
+			RealityDest: s.RealityDest, RealityServerNames: s.RealityServerNames, RealityPublicKey: s.RealityPublicKey,
+			RealityShortID: s.RealityShortID, ConnectAddress: s.ConnectAddress, ConnectPort: s.ConnectPort,
+			CopiedFrom: sc.XrayInboundFrom}
+	} else if sc.XrayEnabled {
 		o.Xray.Port = sc.XrayPort
 		o.Xray.Security = sc.XraySecurity
 		if sc.XraySecurity == "reality" {
@@ -230,7 +267,8 @@ func toClient(cc *config.ClientConfig, nodes []*config.Node) *clientOut {
 		o.Received = &receivedOut{Address: r.Address, ServerIP: r.ServerIP, Subnet: r.Subnet,
 			ServerPublicKey: r.ServerPublicKey, WGPort: r.WGPort, MTU: r.MTU, Keepalive: r.Keepalive, FetchedAt: r.FetchedAt}
 		if r.Xray != nil {
-			o.Received.Xray = &xrayRecv{Port: r.Xray.Port, Protocol: r.Xray.Protocol, Security: r.Xray.Security, SNI: r.Xray.SNI}
+			o.Received.Xray = &xrayRecv{Port: r.Xray.Port, Protocol: r.Xray.Protocol, Security: r.Xray.Security, SNI: r.Xray.SNI,
+				Network: r.Xray.Network, ConnectAddress: r.Xray.ConnectAddress, ConnectPort: r.Xray.ConnectPort}
 		}
 	}
 	return o
@@ -381,7 +419,9 @@ func (a *app) printServer(v *ctl.InstanceView) {
 	fmt.Fprintf(w, "%s\t%s\n", i18n.T("Subnet:", "网段："), sc.Subnet)
 	fmt.Fprintf(w, "MTU:\t%d\n", sc.MTU)
 	fmt.Fprintf(w, "%s\t%s\n", i18n.T("Public key:", "公钥："), sc.PublicKey)
-	if sc.XrayEnabled {
+	if sc.XrayEnabled && sc.XrayInbound != nil {
+		fmt.Fprintf(w, "Xray:\t%s\n", copiedInboundText(sc))
+	} else if sc.XrayEnabled {
 		x := fmt.Sprintf("%s, %d/tcp, %s %s", i18n.T("enabled", "已启用"), sc.XrayPort, i18n.T("security", "安全层"), sc.XraySecurity)
 		if sc.XraySecurity == "reality" {
 			x += fmt.Sprintf(" (%s %s, SNI %s)", i18n.T("target", "目标"), sc.RealityDest, sc.RealitySNI)
@@ -402,6 +442,36 @@ func (a *app) printServer(v *ctl.InstanceView) {
 	w.Flush()
 	a.printf(i18n.T("  (get the real URL with: advanced-wg server join-url %s --host <public address>)\n",
 		"  （生成实际接入串：advanced-wg server join-url %s --host <公网地址>）\n"), in.Name)
+}
+
+// copiedInboundText summarizes a server's copied inbound, e.g.
+// "enabled, 8443/tcp, vless + ws + tls, path /x, clients connect to cdn.example.com (copied from: cdn-ws)".
+func copiedInboundText(sc *config.ServerConfig) string {
+	s := sc.XrayInbound
+	parts := []string{i18n.T("enabled", "已启用"), fmt.Sprintf("%d/tcp", sc.XrayPort), xray.InboundSummary(s)}
+	switch {
+	case s.Network == "grpc":
+		parts = append(parts, i18n.T("service ", "服务名 ")+s.Path)
+	case s.Path != "":
+		parts = append(parts, i18n.T("path ", "路径 ")+s.Path)
+	}
+	if s.Host != "" {
+		parts = append(parts, "Host "+s.Host)
+	}
+	if s.Security == "reality" {
+		parts = append(parts, fmt.Sprintf("%s %s, SNI %s", i18n.T("target", "目标"), s.RealityDest, s.RealityServerNames))
+	}
+	if s.Security == "tls" {
+		parts = append(parts, i18n.T("certificate ", "证书 ")+s.CertFile)
+	}
+	if c := connectText(s); c != "" {
+		parts = append(parts, i18n.T("clients connect to ", "客户端连接 ")+c)
+	}
+	out := strings.Join(parts, ", ")
+	if sc.XrayInboundFrom != "" {
+		out += fmt.Sprintf(i18n.T(" (copied from: %s)", "（复制自：%s）"), sc.XrayInboundFrom)
+	}
+	return out
 }
 
 func (a *app) printClient(v *ctl.InstanceView, nodes []*config.Node) {

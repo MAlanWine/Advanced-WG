@@ -29,13 +29,15 @@ const (
 
 	kindSettings = "settings"
 	kindNode     = "node"
+	kindInbound  = "inbound"
 )
 
 // applyPlan is the outcome of running a network file against config data.
 type applyPlan struct {
-	changes []ctl.Change
-	fetch   []fetchItem        // clients to fetch a config for after the transaction
-	removed []*config.Instance // instances deleted by --prune
+	changes  []ctl.Change
+	fetch    []fetchItem        // clients to fetch a config for after the transaction
+	removed  []*config.Instance // instances deleted by --prune
+	warnings []string
 }
 
 type fetchItem struct{ id, name string }
@@ -66,6 +68,7 @@ func (e *Engine) Apply(ctx context.Context, n *ctl.Network, o ctl.ApplyOptions) 
 			return nil, err
 		}
 		res.Changes = append(res.Changes, p.changes...)
+		res.Warnings = append(res.Warnings, p.warnings...)
 		for _, f := range p.fetch {
 			res.Changes = append(res.Changes, ctl.Change{Action: actFetch, Kind: string(config.KindClient), Name: f.name})
 		}
@@ -80,6 +83,7 @@ func (e *Engine) Apply(ctx context.Context, n *ctl.Network, o ctl.ApplyOptions) 
 		return nil, err
 	}
 	res.Changes = append(res.Changes, plan.changes...)
+	res.Warnings = append(res.Warnings, plan.warnings...)
 	if n.Settings != nil && n.Settings.Language != nil && !e.offline() {
 		i18n.SetLang(e.Store.Settings().Language) // like UpdateSettings
 	}
@@ -128,6 +132,8 @@ func kindLabel(k string) string {
 		return T("client", "客户端")
 	case kindNode:
 		return T("node", "节点")
+	case kindInbound:
+		return T("server inbound", "服务端入站")
 	}
 	return k
 }
@@ -151,12 +157,21 @@ func applyNetwork(d *config.Data, n *ctl.Network, o ctl.ApplyOptions) (*applyPla
 			return nil, entryErr(kindLabel(kindNode), n.Nodes[i].Name, err)
 		}
 	}
+	plan := &applyPlan{}
+	for i := range n.Inbounds {
+		p, err := applyNetInbound(d, &n.Inbounds[i])
+		if err != nil {
+			return nil, entryErr(kindLabel(kindInbound), n.Inbounds[i].Name, err)
+		}
+		for _, w := range InboundWarnings(&p.InboundSpec) {
+			plan.warnings = append(plan.warnings, fmt.Sprintf(T("%s %q: %s", "%s「%s」：%s"), kindLabel(kindInbound), p.Name, w))
+		}
+	}
 	for i := range n.Servers {
 		if err := applyNetServer(d, &n.Servers[i]); err != nil {
 			return nil, entryErr(kindLabel(string(config.KindServer)), n.Servers[i].Name, err)
 		}
 	}
-	plan := &applyPlan{}
 	for i := range n.Clients {
 		c := &n.Clients[i]
 		in, err := applyNetClient(d, c)
@@ -212,7 +227,31 @@ func checkNetworkNames(n *ctl.Network) error {
 			return err
 		}
 	}
+	seen = map[string]bool{}
+	for _, p := range n.Inbounds {
+		if err := check(kindInbound, p.Name); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// matchInbound finds the server inbound named name (case-insensitive); nil if none.
+func matchInbound(d *config.Data, name string) (*config.InboundProfile, error) {
+	var m []*config.InboundProfile
+	for _, p := range d.Inbounds {
+		if strings.EqualFold(p.Name, strings.TrimSpace(name)) {
+			m = append(m, p)
+		}
+	}
+	switch len(m) {
+	case 0:
+		return nil, nil
+	case 1:
+		return m[0], nil
+	}
+	return nil, conflict(T("%d server inbounds are named %q; rename them so that names are unique",
+		"有 %d 个服务端入站名为「%s」，请先改名使名称唯一"), len(m), name)
 }
 
 // matchInstance finds the instance named name (case-insensitive); nil if none.
@@ -251,8 +290,22 @@ func matchNode(d *config.Data, name string) (*config.Node, error) {
 		"有 %d 个节点名为「%s」，请先改名使名称唯一"), len(m), name)
 }
 
-// pruneNetwork deletes the instances and nodes that are not in the file.
+// pruneNetwork deletes the instances, nodes and server inbounds that are not
+// in the file (servers keep their copies of deleted inbounds).
 func pruneNetwork(d *config.Data, n *ctl.Network) {
+	keepInbound := map[string]bool{}
+	for _, p := range n.Inbounds {
+		keepInbound[strings.ToLower(strings.TrimSpace(p.Name))] = true
+	}
+	var dropInbound []string
+	for _, p := range d.Inbounds {
+		if !keepInbound[strings.ToLower(p.Name)] {
+			dropInbound = append(dropInbound, p.ID)
+		}
+	}
+	for _, id := range dropInbound {
+		d.RemoveInbound(id)
+	}
 	keepInst := map[string]bool{}
 	for _, s := range n.Servers {
 		keepInst[strings.ToLower(strings.TrimSpace(s.Name))] = true
@@ -400,6 +453,96 @@ func applyNetNode(d *config.Data, f *ctl.NetNode) error {
 	return nil
 }
 
+// ---------------------------------------------------------------- server inbounds
+
+// applyNetInboundSpec copies the fields given in f into s.
+func applyNetInboundSpec(s *config.InboundSpec, f *ctl.NetInboundSpec) {
+	setStr := func(dst *string, p *string) {
+		if p != nil {
+			*dst = strings.TrimSpace(*p)
+		}
+	}
+	setInt := func(dst *int, p *int) {
+		if p != nil {
+			*dst = *p
+		}
+	}
+	setStr(&s.Protocol, f.Protocol)
+	setInt(&s.Port, f.Port)
+	setStr(&s.UUID, f.UUID)
+	if f.Password != nil {
+		s.Password = *f.Password // passwords are taken verbatim
+	}
+	setStr(&s.Method, f.Method)
+	setStr(&s.Network, f.Network)
+	setStr(&s.Path, f.Path)
+	setStr(&s.Host, f.Host)
+	setStr(&s.Security, f.Security)
+	setStr(&s.CertFile, f.CertFile)
+	setStr(&s.KeyFile, f.KeyFile)
+	setStr(&s.ALPN, f.ALPN)
+	if f.PinCert != nil {
+		s.PinCert = *f.PinCert
+	}
+	setStr(&s.RealityPrivateKey, f.RealityPrivateKey)
+	setStr(&s.RealityDest, f.RealityDest)
+	setStr(&s.RealityServerNames, f.RealityServerNames)
+	setStr(&s.RealityShortID, f.RealityShortID)
+	setStr(&s.ConnectAddress, f.ConnectAddress)
+	setInt(&s.ConnectPort, f.ConnectPort)
+	setStr(&s.SNI, f.SNI)
+	setStr(&s.Fingerprint, f.Fingerprint)
+}
+
+// applyNetInbound creates or updates a server inbound library entry.
+func applyNetInbound(d *config.Data, f *ctl.NetInbound) (*config.InboundProfile, error) {
+	cur, err := matchInbound(d, f.Name)
+	if err != nil {
+		return nil, err
+	}
+	p := &config.InboundProfile{ID: config.NewID()}
+	if cur != nil {
+		p = config.Clone(cur)
+	}
+	applyNetInboundSpec(&p.InboundSpec, &f.NetInboundSpec)
+	p.Name = strings.TrimSpace(f.Name)
+	if err := xray.NormalizeInbound(&p.InboundSpec); err != nil {
+		return nil, ctl.Wrap(ctl.CodeUsage, err)
+	}
+	if err := checkInboundName(d, p); err != nil {
+		return nil, err
+	}
+	if cur != nil {
+		*cur = *p
+		return cur, nil
+	}
+	d.Inbounds = append(d.Inbounds, p)
+	return p, nil
+}
+
+// applyInboundCopy sets a server's copied inbound from inline parameters
+// (fields not given keep their current values; missing secrets of a new
+// copy are generated).
+func applyInboundCopy(sc *config.ServerConfig, c *ctl.NetInboundCopy) error {
+	if c.Port != nil {
+		return usageMsg(T("xray.inbound_copy has no port: the server's Xray port is xray.port",
+			"xray.inbound_copy 没有 port：服务端的 Xray 端口是 xray.port"))
+	}
+	var spec config.InboundSpec
+	if sc.XrayInbound != nil {
+		spec = *sc.XrayInbound
+	}
+	applyNetInboundSpec(&spec, &c.NetInboundSpec)
+	if err := xray.NormalizeInbound(&spec); err != nil {
+		return usage(T("xray.inbound_copy: %v", "xray.inbound_copy：%v"), err)
+	}
+	sc.XrayInbound = &spec
+	if c.From != nil {
+		sc.XrayInboundFrom = strings.TrimSpace(*c.From)
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------- servers
 
 func applyNetServer(d *config.Data, f *ctl.NetServer) error {
@@ -420,8 +563,17 @@ func applyNetServer(d *config.Data, f *ctl.NetServer) error {
 		Name: ctl.Ptr(strings.TrimSpace(f.Name)), Interface: f.Interface, APIPort: f.APIPort, WGPort: f.WGPort,
 		Subnet: f.Subnet, MTU: f.MTU, AutoStart: f.AutoStart,
 	}
+	var inline func(sc *config.ServerConfig) error
 	if x := f.Xray; x != nil {
 		o.XrayEnabled, o.XrayPort, o.XraySecurity, o.RealityDest, o.RealitySNI = x.Enabled, x.Port, x.Security, x.RealityDest, x.RealitySNI
+		if x.Inbound != nil && x.InboundCopy != nil {
+			return usageMsg(T("give either xray.inbound (a library entry to copy) or xray.inbound_copy (inline parameters), not both",
+				"xray.inbound（复制入站库条目）与 xray.inbound_copy（内联参数）只能给出一个"))
+		}
+		o.Inbound = x.Inbound
+		if c := x.InboundCopy; c != nil {
+			inline = func(sc *config.ServerConfig) error { return applyInboundCopy(sc, c) }
+		}
 	}
 	// Peers given in the file replace the current list; they are checked
 	// against the (possibly new) subnet below, so take them out first.
@@ -429,7 +581,7 @@ func applyNetServer(d *config.Data, f *ctl.NetServer) error {
 	if f.Peers != nil {
 		oldPeers, sc.Peers = sc.Peers, nil
 	}
-	if err := applyServerOptions(d, in, o); err != nil {
+	if err := applyServerOptionsWith(d, in, o, inline); err != nil {
 		return err
 	}
 	if err := applyServerSecrets(sc, f); err != nil {
@@ -513,30 +665,7 @@ func applyServerSecrets(sc *config.ServerConfig, f *ctl.NetServer) error {
 
 // validXrayID accepts a UUID, or (like xray) a short string of 1-30 bytes
 // that xray maps to a UUID.
-func validXrayID(s string) bool {
-	if s == "" || strings.ContainsAny(s, " \t\r\n") {
-		return false
-	}
-	if len(s) <= 30 {
-		return true
-	}
-	if len(s) != 36 {
-		return false
-	}
-	for i, c := range s {
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
-				return false
-			}
-		}
-	}
-	return true
-}
+func validXrayID(s string) bool { return xray.ValidID(s) }
 
 // checkPeers validates the peers given in a file. Runtime details the file
 // does not carry (last seen, remote address, creation time) are kept from the
@@ -697,7 +826,34 @@ func netServerView(in *config.Instance, secrets bool) ctl.NetServer {
 		peers := append([]config.Peer{}, sc.Peers...)
 		v.Peers = &peers
 	}
+	if sc.XrayInbound != nil {
+		v.Xray.InboundCopy = &ctl.NetInboundCopy{From: optStr(sc.XrayInboundFrom), NetInboundSpec: netInboundSpecView(sc.XrayInbound, secrets)}
+	}
 	return v
+}
+
+// netInboundSpecView renders a server inbound spec; the secrets (UUID,
+// password, REALITY private key and short ID) only with secrets.
+func netInboundSpecView(s *config.InboundSpec, secrets bool) ctl.NetInboundSpec {
+	v := ctl.NetInboundSpec{
+		Protocol: optStr(s.Protocol), Port: optInt(s.Port), Method: optStr(s.Method), Network: optStr(s.Network),
+		Path: optStr(s.Path), Host: optStr(s.Host), Security: optStr(s.Security), CertFile: optStr(s.CertFile),
+		KeyFile: optStr(s.KeyFile), ALPN: optStr(s.ALPN), RealityDest: optStr(s.RealityDest),
+		RealityServerNames: optStr(s.RealityServerNames), ConnectAddress: optStr(s.ConnectAddress),
+		ConnectPort: optInt(s.ConnectPort), SNI: optStr(s.SNI), Fingerprint: optStr(s.Fingerprint),
+	}
+	if s.PinCert {
+		v.PinCert = ctl.Ptr(true)
+	}
+	if secrets {
+		v.UUID, v.Password = optStr(s.UUID), optStr(s.Password)
+		v.RealityPrivateKey, v.RealityShortID = optStr(s.RealityPrivateKey), optStr(s.RealityShortID)
+	}
+	return v
+}
+
+func netInboundView(p *config.InboundProfile, secrets bool) ctl.NetInbound {
+	return ctl.NetInbound{Name: p.Name, NetInboundSpec: netInboundSpecView(&p.InboundSpec, secrets)}
 }
 
 // netClientView renders a client. chain maps a node ID to how it is written
@@ -750,11 +906,15 @@ func diffFields(prefix string, a, b reflect.Value) []string {
 	t := a.Type()
 	for i := 0; i < t.NumField(); i++ {
 		sf := t.Field(i)
-		name, _, _ := strings.Cut(sf.Tag.Get("yaml"), ",")
+		name, opts, _ := strings.Cut(sf.Tag.Get("yaml"), ",")
+		fa, fb := a.Field(i), b.Field(i)
+		if sf.Anonymous && sf.Type.Kind() == reflect.Struct && strings.Contains(opts, "inline") {
+			out = append(out, diffFields(prefix, fa, fb)...)
+			continue
+		}
 		if name == "" || name == "-" {
 			continue
 		}
-		fa, fb := a.Field(i), b.Field(i)
 		if sf.Type.Kind() == reflect.Pointer && sf.Type.Elem().Kind() == reflect.Struct {
 			za, zb := reflect.New(sf.Type.Elem()).Elem(), reflect.New(sf.Type.Elem()).Elem()
 			if !fa.IsNil() {
@@ -780,7 +940,7 @@ func diff[T any](a, b T) []string {
 }
 
 // diffData lists the changes between two versions of the data, in apply
-// order: settings, deletions, nodes, servers, clients.
+// order: settings, deletions, nodes, server inbounds, servers, clients.
 func diffData(before, after *config.Data) ([]ctl.Change, error) {
 	changes := []ctl.Change{}
 	if f := diff(*netSettingsView(before.Settings), *netSettingsView(after.Settings)); len(f) > 0 {
@@ -789,6 +949,11 @@ func diffData(before, after *config.Data) ([]ctl.Change, error) {
 	for _, n := range before.Nodes {
 		if after.Node(n.ID) == nil {
 			changes = append(changes, ctl.Change{Action: actDelete, Kind: kindNode, Name: n.Name})
+		}
+	}
+	for _, p := range before.Inbounds {
+		if after.Inbound(p.ID) == nil {
+			changes = append(changes, ctl.Change{Action: actDelete, Kind: kindInbound, Name: p.Name})
 		}
 	}
 	for _, in := range before.Instances {
@@ -802,6 +967,14 @@ func diffData(before, after *config.Data) ([]ctl.Change, error) {
 			changes = append(changes, ctl.Change{Action: actCreate, Kind: kindNode, Name: n.Name})
 		} else if f := diff(netNodeView(old, true), netNodeView(n, true)); len(f) > 0 {
 			changes = append(changes, ctl.Change{Action: actUpdate, Kind: kindNode, Name: n.Name, Fields: f})
+		}
+	}
+	for _, p := range after.Inbounds {
+		old := before.Inbound(p.ID)
+		if old == nil {
+			changes = append(changes, ctl.Change{Action: actCreate, Kind: kindInbound, Name: p.Name})
+		} else if f := diff(netInboundView(old, true), netInboundView(p, true)); len(f) > 0 {
+			changes = append(changes, ctl.Change{Action: actUpdate, Kind: kindInbound, Name: p.Name, Fields: f})
 		}
 	}
 	ids := func(id string) (string, bool) { return id, true }
@@ -845,9 +1018,16 @@ func (e *Engine) Export(ctx context.Context, includeSecrets bool) (*ctl.Network,
 		return nil, conflict(T("instance names are not unique (%s); rename the instances before exporting, since entries are matched by name",
 			"实例名称不唯一（%s）；条目按名称匹配，请先给实例改名再导出"), strings.Join(dup, ", "))
 	}
+	if dup := duplicates(len(d.Inbounds), func(i int) string { return d.Inbounds[i].Name }); len(dup) > 0 {
+		return nil, conflict(T("server inbound names are not unique (%s); rename them before exporting, since entries are matched by name",
+			"服务端入站名称不唯一（%s）；条目按名称匹配，请先改名再导出"), strings.Join(dup, ", "))
+	}
 	n := &ctl.Network{Settings: netSettingsView(d.Settings)}
 	for _, nd := range d.Nodes {
 		n.Nodes = append(n.Nodes, netNodeView(nd, includeSecrets))
+	}
+	for _, p := range d.Inbounds {
+		n.Inbounds = append(n.Inbounds, netInboundView(p, includeSecrets))
 	}
 	names := func(id string) (string, bool) {
 		if nd := d.Node(id); nd != nil {

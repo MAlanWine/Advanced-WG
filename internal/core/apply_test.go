@@ -139,6 +139,7 @@ func TestApplyCreateAndIdempotent(t *testing.T) {
 	res := mustApply(t, e, exampleNetwork(t), ctl.ApplyOptions{})
 	expectChanges(t, res.Changes,
 		"create node hop-link", "create node hop-socks",
+		"create inbound reality-xhttp", "create inbound cdn-ws", "create inbound ss2022",
 		"create server edge-server", "create client laptop", "create client office")
 
 	d := e.Store.Snapshot()
@@ -205,7 +206,7 @@ func TestExportSecretsRecreatesIdentity(t *testing.T) {
 
 	dst, dir := newApplyEngine(t)
 	res := mustApply(t, dst, n, ctl.ApplyOptions{})
-	if len(res.Changes) != 5 {
+	if len(res.Changes) != 8 { // 2 nodes, 3 inbounds, 1 server, 2 clients
 		t.Fatalf("changes: %q", changeList(res.Changes))
 	}
 	a, b := instByName(t, src, "edge-server").Server, instByName(t, dst, "edge-server").Server
@@ -291,6 +292,7 @@ func TestApplyDryRunUpdatePrune(t *testing.T) {
 	res = mustApply(t, e, n3, ctl.ApplyOptions{Prune: true})
 	expectChanges(t, res.Changes,
 		"delete node hop-link", "delete node hop-new",
+		"delete inbound reality-xhttp", "delete inbound cdn-ws", "delete inbound ss2022",
 		"delete client laptop", "delete client office")
 	d := e.Store.Snapshot()
 	if len(d.Instances) != 1 || len(d.Nodes) != 1 || d.Nodes[0].Name != "hop-socks" {

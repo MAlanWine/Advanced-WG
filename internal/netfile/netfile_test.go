@@ -172,3 +172,50 @@ func TestMarshalRoundTrip(t *testing.T) {
 		t.Fatal("Marshal is not deterministic")
 	}
 }
+
+func TestParseInbounds(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "examples", "network.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := Parse(b, exampleDir(t), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(n.Inbounds) != 3 || n.Inbounds[1].Name != "cdn-ws" || *n.Inbounds[1].Network != "ws" ||
+		*n.Inbounds[1].ConnectAddress != "cdn.example.com" || *n.Inbounds[2].Protocol != "shadowsocks" {
+		t.Fatalf("inbounds: %+v", n.Inbounds)
+	}
+	// inline fields of library entries and server copies are flat in YAML
+	src := `inbounds:
+  - name: a
+    protocol: vmess
+    network: ws
+servers:
+  - name: s
+    xray:
+      inbound_copy:
+        from: a
+        protocol: vmess
+        path: /p
+`
+	n, err = Parse([]byte(src), ".", noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := n.Servers[0].Xray.InboundCopy
+	if *n.Inbounds[0].Protocol != "vmess" || c == nil || *c.From != "a" || *c.Path != "/p" {
+		t.Fatalf("parsed: %+v %+v", n.Inbounds, c)
+	}
+	out, err := Marshal(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "\n  - name: a\n    protocol: vmess\n    network: ws\n") ||
+		!strings.Contains(string(out), "      inbound_copy:\n        from: a\n        protocol: vmess\n") {
+		t.Fatalf("marshal:\n%s", out)
+	}
+	if _, err := Parse([]byte("inbounds:\n  - name: a\n    protocl: vmess\n"), ".", noEnv); ctl.CodeOf(err) != ctl.CodeUsage {
+		t.Fatalf("unknown inbound field: %v", err)
+	}
+}

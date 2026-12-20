@@ -44,14 +44,30 @@ type ServerParams struct {
 	ShortID    string
 	LogLevel   string
 	APIPort    int // 0 = no API listener
+
+	// Inbound is a copied server inbound library entry. nil = the automatic
+	// VLESS inbound described by UUID, Security, PrivateKey, Dest, SNI and
+	// ShortID.
+	Inbound *config.InboundSpec
 }
 
-// BuildServerConfig builds the server config: VLESS inbound -> freedom outbound
+// BuildServerConfig builds the server config: Xray inbound -> freedom outbound
 // whose redirect is pinned to the local WireGuard port. Because the redirect is
 // fixed, the inbound cannot be abused as a general-purpose proxy.
 func BuildServerConfig(p ServerParams) ([]byte, error) {
+	protocol := "vless"
+	settings := obj{
+		"clients":    []any{obj{"id": p.UUID, "email": "advanced-wg"}},
+		"decryption": "none",
+	}
 	stream := obj{"network": "tcp", "security": "none"}
-	if p.Security == "reality" {
+	if p.Inbound != nil {
+		var err error
+		if settings, stream, err = inboundSettings(p.Inbound); err != nil {
+			return nil, err
+		}
+		protocol = p.Inbound.Protocol
+	} else if p.Security == "reality" {
 		stream["security"] = "reality"
 		stream["realitySettings"] = obj{
 			"show":        false,
@@ -65,14 +81,11 @@ func BuildServerConfig(p ServerParams) ([]byte, error) {
 	cfg := obj{
 		"log": logSection(p.LogLevel),
 		"inbounds": []any{obj{
-			"tag":      "wg-in",
-			"listen":   "0.0.0.0",
-			"port":     p.Port,
-			"protocol": "vless",
-			"settings": obj{
-				"clients":    []any{obj{"id": p.UUID, "email": "advanced-wg"}},
-				"decryption": "none",
-			},
+			"tag":            "wg-in",
+			"listen":         "0.0.0.0",
+			"port":           p.Port,
+			"protocol":       protocol,
+			"settings":       settings,
 			"streamSettings": stream,
 		}},
 		"outbounds": []any{
@@ -113,24 +126,63 @@ type ClientParams struct {
 	APIPort    int // 0 = no API listener
 }
 
-// ServerNode converts the server-provided Xray parameters into a node.
+// ServerNode converts the server-provided Xray parameters into a node. host
+// is the server address the client knows; the parameters' connect address
+// and port (CDN) take precedence. Parameters from servers before 0.4 (no
+// protocol, no network) mean VLESS over raw TCP.
 func ServerNode(host string, p config.XrayParams) *config.Node {
 	fp := p.Fingerprint
 	if fp == "" {
 		fp = "chrome"
 	}
+	addr, port := host, p.Port
+	if p.ConnectAddress != "" {
+		addr = p.ConnectAddress
+	}
+	if p.ConnectPort > 0 {
+		port = p.ConnectPort
+	}
 	return &config.Node{
-		Name: "server", Protocol: "vless", Address: host, Port: p.Port, UUID: p.UUID,
-		Network: "tcp", Security: p.Security, SNI: p.SNI, Fingerprint: fp,
+		Name: "server", Protocol: orDefault(p.Protocol, "vless"), Address: addr, Port: port, UUID: p.UUID,
+		Password: p.Password, Method: p.Method,
+		Network: orDefault(p.Network, "tcp"), Path: p.Path, Host: p.Host,
+		Security: p.Security, SNI: p.SNI, ALPN: p.ALPN, Fingerprint: fp,
 		PublicKey: p.PublicKey, ShortID: p.ShortID,
 	}
 }
 
+// ServerDialHost is the address a client dials to reach the server's Xray.
+func ServerDialHost(host string, p *config.XrayParams) string {
+	if p != nil && p.ConnectAddress != "" {
+		return p.ConnectAddress
+	}
+	return host
+}
+
+// serverOutbound builds the outbound towards the server's Xray inbound.
+func serverOutbound(host string, p config.XrayParams) (obj, error) {
+	o, err := NodeOutbound(ServerNode(host, p), "to-server")
+	if err != nil {
+		return nil, err
+	}
+	if p.PinnedCertSHA256 != "" && p.Security == "tls" {
+		if ss, ok := o["streamSettings"].(obj); ok {
+			if ts, ok := ss["tlsSettings"].(obj); ok {
+				ts["pinnedPeerCertSha256"] = p.PinnedCertSHA256
+			}
+		}
+	}
+	if o["protocol"] == "shadowsocks" {
+		udpOverTCP(o)
+	}
+	return o, nil
+}
+
 // BuildClientConfig builds the client config:
 //
-//	WireGuard -> 127.0.0.1:LocalPort (dokodemo-door/udp) -> VLESS over TCP -> [relay chain] -> server Xray -> server WireGuard
+//	WireGuard -> 127.0.0.1:LocalPort (dokodemo-door/udp) -> Xray outbound over TCP -> [relay chain] -> server Xray -> server WireGuard
 func BuildClientConfig(p ClientParams) ([]byte, error) {
-	main, err := NodeOutbound(ServerNode(p.ServerHost, p.Server), "to-server")
+	main, err := serverOutbound(p.ServerHost, p.Server)
 	if err != nil {
 		return nil, err
 	}

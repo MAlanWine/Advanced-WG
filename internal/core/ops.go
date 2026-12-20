@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -168,6 +170,40 @@ func portConflicts(d *config.Data, in *config.Instance) error {
 
 // applyServerOptions validates and applies o to a server instance in d.
 func applyServerOptions(d *config.Data, in *config.Instance, o ctl.ServerOptions) error {
+	return applyServerOptionsWith(d, in, o, nil)
+}
+
+// copyInbound copies a server inbound library entry into sc ("auto" or ""
+// returns to the automatic REALITY inbound).
+func copyInbound(d *config.Data, sc *config.ServerConfig, ref string, o ctl.ServerOptions) error {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.EqualFold(ref, ctl.InboundAuto) {
+		sc.XrayInbound, sc.XrayInboundFrom = nil, ""
+		return nil
+	}
+	p, err := findInbound(d, ref)
+	if err != nil {
+		return err
+	}
+	spec := p.InboundSpec
+	if err := xray.NormalizeInbound(&spec); err != nil {
+		return usage(T("server inbound %q: %v", "服务端入站「%s」：%v"), p.Name, err)
+	}
+	if spec.Port > 0 && o.XrayPort == nil {
+		sc.XrayPort = spec.Port
+	}
+	spec.Port = 0
+	sc.XrayInbound, sc.XrayInboundFrom = &spec, p.Name
+	if o.XrayEnabled == nil {
+		sc.XrayEnabled = true
+	}
+	return nil
+}
+
+// applyServerOptionsWith is applyServerOptions; inline (optional) changes
+// the copied inbound after the options and before the final validation
+// (used by network.yaml for an inline inbound copy).
+func applyServerOptionsWith(d *config.Data, in *config.Instance, o ctl.ServerOptions, inline func(sc *config.ServerConfig) error) error {
 	sc := in.Server
 	if o.Name != nil {
 		in.Name = *o.Name
@@ -216,6 +252,11 @@ func applyServerOptions(d *config.Data, in *config.Instance, o ctl.ServerOptions
 	if o.XrayEnabled != nil {
 		sc.XrayEnabled = *o.XrayEnabled
 	}
+	if o.Inbound != nil {
+		if err := copyInbound(d, sc, *o.Inbound, o); err != nil {
+			return err
+		}
+	}
 	if o.XrayPort != nil {
 		if err := validPort(*o.XrayPort, T("Xray port", "Xray 端口")); err != nil {
 			return err
@@ -237,6 +278,18 @@ func applyServerOptions(d *config.Data, in *config.Instance, o ctl.ServerOptions
 	}
 	if o.AutoStart != nil {
 		in.AutoStart = *o.AutoStart
+	}
+	if inline != nil {
+		if err := inline(sc); err != nil {
+			return err
+		}
+	}
+	if sc.XrayInbound != nil {
+		// a copy is validated again (normalizing a normalized spec changes nothing)
+		if err := xray.NormalizeInbound(sc.XrayInbound); err != nil {
+			return usage(T("Xray inbound: %v", "Xray 入站：%v"), err)
+		}
+		sc.XrayInbound.Port = 0
 	}
 	if sc.XrayEnabled {
 		if sc.XrayPort == sc.APIPort {
@@ -379,7 +432,7 @@ func applyClientOptions(d *config.Data, in *config.Instance, o ctl.ClientOptions
 		in.AutoStart = *o.AutoStart
 	}
 	if cc.Mode == config.ModeXray && cc.Received != nil && cc.Received.Xray != nil {
-		if err := CheckPlainVLESS(cc.Received.Xray.Security, cc.ServerHost); err != nil {
+		if err := CheckPlaintext(cc.Received.Xray, cc.ServerHost); err != nil {
 			return err
 		}
 	}
@@ -494,6 +547,7 @@ func (r *registrar) Register(req api.RegisterRequest, remoteIP string) (*config.
 		name = remoteIP
 	}
 	var rc *config.ReceivedConfig
+	var pinFile string
 	_, err := r.e.mutate(func(d *config.Data) error {
 		inst := d.Instance(r.id)
 		if inst == nil || inst.Server == nil {
@@ -544,18 +598,63 @@ func (r *registrar) Register(req api.RegisterRequest, remoteIP string) (*config.
 			MTU:             sc.MTU,
 			Keepalive:       25,
 		}
-		if sc.XrayEnabled {
-			rc.Xray = &config.XrayParams{
-				Port: sc.XrayPort, Protocol: "vless", UUID: sc.XrayUUID, Security: sc.XraySecurity,
-				PublicKey: sc.RealityPublicKey, SNI: sc.RealitySNI, ShortID: sc.RealityShortID, Fingerprint: "chrome",
-			}
+		rc.Xray = XrayClientParams(sc)
+		if rc.Xray != nil && sc.XrayInbound != nil && sc.XrayInbound.PinCert && sc.XrayInbound.Security == "tls" {
+			pinFile = sc.XrayInbound.CertFile
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	if pinFile != "" {
+		// read at every fetch: a renewed certificate is picked up by fetching again
+		pin, err := xray.CertSHA256(pinFile)
+		if err != nil {
+			return nil, fmt.Errorf(T("cannot pin the Xray TLS certificate: %v", "无法固定 Xray TLS 证书：%v"), err)
+		}
+		rc.Xray.PinnedCertSHA256 = pin
+	}
 	return rc, nil
+}
+
+// XrayClientParams returns the Xray connection parameters a server hands to
+// its clients (nil when Xray is disabled). The certificate pin of a TLS
+// inbound with pin_cert is not filled in (it is read from the certificate
+// file when a client fetches).
+func XrayClientParams(sc *config.ServerConfig) *config.XrayParams {
+	if sc == nil || !sc.XrayEnabled {
+		return nil
+	}
+	if sc.XrayInbound != nil {
+		p := xray.InboundClientParams(sc.XrayPort, sc.XrayInbound)
+		return &p
+	}
+	return &config.XrayParams{
+		Port: sc.XrayPort, Protocol: "vless", UUID: sc.XrayUUID, Security: sc.XraySecurity,
+		PublicKey: sc.RealityPublicKey, SNI: sc.RealitySNI, ShortID: sc.RealityShortID, Fingerprint: "chrome",
+	}
+}
+
+// ClientParamsChanged reports whether a change of a server (before -> after)
+// changes what its clients receive, so that they must fetch their config
+// again. Clients do not notice such changes on their own.
+func ClientParamsChanged(before, after *config.ServerConfig) bool {
+	a, _ := json.Marshal(XrayClientParams(before))
+	b, _ := json.Marshal(XrayClientParams(after))
+	if string(a) != string(b) {
+		return true
+	}
+	pin := func(sc *config.ServerConfig) bool {
+		return sc != nil && sc.XrayInbound != nil && sc.XrayInbound.PinCert
+	}
+	return pin(before) != pin(after)
+}
+
+// RefetchNotice tells the user that clients must fetch their config again.
+func RefetchNotice(server string) string {
+	return fmt.Sprintf(T("the Xray connection parameters of %s changed: every client must fetch its config again (advanced-wg client fetch <name>, or f on the client page of the TUI); clients do not notice this on their own",
+		"%s 的 Xray 连接参数已变化：每个客户端都必须重新获取配置（advanced-wg client fetch <名称>，或在 TUI 客户端页面按 f）；客户端不会自动察觉此变化"), server)
 }
 
 func matchPeer(p config.Peer, ref string) bool {
@@ -644,36 +743,44 @@ func (e *Engine) FetchClientConfig(ctx context.Context, ref string) (*ctl.FetchR
 	if cc.ServerHost == "" || cc.Token == "" {
 		return nil, usageMsg(T("fill in the server address and access token first", "请先填写服务器地址和接入令牌"))
 	}
+	serverAddr := net.JoinHostPort(cc.ServerHost, strconv.Itoa(cc.APIPort))
 	var dial api.DialFunc
+	var nodes []*config.Node
 	if cc.Mode == config.ModeXray && len(cc.Chain) > 0 {
-		var nodes []*config.Node
 		for _, nid := range cc.Chain {
 			n := d.Node(nid)
 			if n == nil {
-				return nil, fmt.Errorf(T("relay node %s no longer exists", "代理链中的节点 %s 已不存在"), nid)
+				return nil, ctl.Errorf(ctl.CodeNotFound, T("relay node %s in the chain of %s no longer exists; clear the chain with: advanced-wg client set %s --chain \"\"",
+					"%[2]s 的代理链中的节点 %[1]s 已不存在；可用以下命令清空代理链：advanced-wg client set %[3]s --chain \"\""), nid, inst.Name, shellArg(inst.Name))
 			}
 			nodes = append(nodes, n)
 		}
+		log.Addf(T("fetching config through the relay chain: %s", "经由代理链获取配置：%s"), chainPath(nodes, serverAddr))
 		dd, cleanup, err := e.chainDialer(id, nodes, log)
 		if err != nil {
+			log.Addf(T("cannot start the temporary xray for the relay chain: %v", "无法启动代理链所用的临时 xray: %v"), err)
 			return nil, err
 		}
 		defer cleanup()
 		dial = dd
-		log.Add(T("connecting to the server through the relay chain ...", "经由代理链连接服务端 ..."))
 	}
 	host, _ := os.Hostname()
 	req := api.RegisterRequest{Token: cc.Token, Name: inst.Name + "@" + host, PublicKey: cc.PublicKey, Version: Version}
 	cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	log.Addf(T("fetching config from %s ...", "连接 %s 获取配置 ..."), net.JoinHostPort(cc.ServerHost, strconv.Itoa(cc.APIPort)))
+	log.Addf(T("fetching config from %s ...", "连接 %s 获取配置 ..."), serverAddr)
 	rc, fp, err := api.Register(cctx, cc.ServerHost, cc.APIPort, cc.Fingerprint, req, dial)
 	if err != nil {
 		log.Addf(T("fetching config failed: %v", "获取配置失败: %v"), err)
+		if dial != nil && errors.Is(err, api.ErrNetwork) {
+			cerr := chainFetchError(inst.Name, nodes, serverAddr, err)
+			log.Add(cerr.Error())
+			return nil, cerr
+		}
 		return nil, classifyFetch(err)
 	}
 	if cc.Mode == config.ModeXray && rc.Xray != nil {
-		if err := CheckPlainVLESS(rc.Xray.Security, cc.ServerHost); err != nil {
+		if err := CheckPlaintext(rc.Xray, cc.ServerHost); err != nil {
 			log.Add(err.Error())
 		}
 	}
@@ -711,8 +818,81 @@ func (e *Engine) FetchClientConfig(ctx context.Context, ref string) (*ctl.FetchR
 	return res, nil
 }
 
+// prefixWriter writes a child process's output to a log buffer line by line,
+// with a prefix that tells where the lines come from.
+type prefixWriter struct {
+	mu      sync.Mutex
+	b       *logbuf.Buffer
+	prefix  string
+	partial string
+}
+
+func (w *prefixWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.partial + strings.ReplaceAll(string(p), "\r\n", "\n")
+	lines := strings.Split(s, "\n")
+	w.partial = lines[len(lines)-1]
+	for _, l := range lines[:len(lines)-1] {
+		if strings.TrimSpace(l) != "" {
+			w.b.Add(w.prefix + logbuf.StripXrayTime(l))
+		}
+	}
+	if len(w.partial) > 4096 {
+		w.b.Add(w.prefix + w.partial)
+		w.partial = ""
+	}
+	return len(p), nil
+}
+
+// shellArg quotes s for a command line shown to the user when it needs it.
+func shellArg(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\"'$`\\;&|<>()*?") {
+		return s
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+// hopDesc describes a relay node: name [protocol address:port].
+func hopDesc(n *config.Node) string {
+	return fmt.Sprintf("%s [%s %s]", n.Name, n.Protocol, net.JoinHostPort(n.Address, strconv.Itoa(n.Port)))
+}
+
+// chainPath is "this host -> hop1 [...] -> hop2 [...] -> server host:port".
+func chainPath(nodes []*config.Node, serverAddr string) string {
+	parts := []string{T("this host", "本机")}
+	for _, n := range nodes {
+		parts = append(parts, hopDesc(n))
+	}
+	parts = append(parts, T("server ", "服务端 ")+serverAddr)
+	return strings.Join(parts, " -> ")
+}
+
+// chainFetchError explains a network failure of a fetch that went through the
+// relay chain: the failure can be at any hop, not only at the server (a dead
+// relay node shows up as an EOF from the server's address). It probes the
+// first hop with a plain TCP connect to narrow it down.
+func chainFetchError(client string, nodes []*config.Node, serverAddr string, err error) error {
+	first := nodes[0]
+	clause := func(e error) string { return strings.TrimRight(e.Error(), ". \r\n") } // no ".." before the next sentence
+	var probe string
+	if d, perr := TestNodeLatency(first); perr != nil {
+		probe = fmt.Sprintf(T("The first hop %s does not accept TCP connections: %s.", "第一跳 %s 无法建立 TCP 连接：%s。"), hopDesc(first), clause(perr))
+	} else {
+		probe = fmt.Sprintf(T("The first hop %s accepts TCP connections (%.0f ms), so the problem is the node's settings or credentials, a later hop, or the server.",
+			"第一跳 %s 可以建立 TCP 连接（%.0f 毫秒），问题可能在该节点的参数或凭据、后面的某一跳，或服务端。"),
+			hopDesc(first), float64(d.Microseconds())/1000)
+	}
+	msg := fmt.Sprintf(T("cannot fetch the config through the relay chain (%s): %s. The connection went through the relay chain, so the failure can be at any hop, not only at the server. %s Check the nodes with: advanced-wg node test %s; or clear the relay chain and connect to the server directly with: advanced-wg client set %s --chain \"\" (TUI: e, untick every relay node). The temporary xray's log is in the instance log: advanced-wg logs %s",
+		"经由代理链获取配置失败（%s）：%s。本次连接经过代理链，失败可能发生在链上任意一跳，不一定是服务端的问题。%s 可用以下命令检查节点：advanced-wg node test %s；或清空代理链、直连服务端：advanced-wg client set %s --chain \"\"（TUI：按 e，取消所有中转节点的勾选）。临时 xray 的日志在该实例的日志中：advanced-wg logs %s"),
+		chainPath(nodes, serverAddr), clause(err), probe, shellArg(first.Name), shellArg(client), shellArg(client))
+	return &ctl.Error{Code: ctl.CodeNetwork, Msg: msg, Err: err}
+}
+
 // chainDialer starts a temporary xray (local SOCKS5 -> relay chain) and returns
-// a dial function that goes through it.
+// a dial function that goes through it. Its output goes to the instance log
+// (and so to the service log), at least at info level, where xray reports why
+// an outbound failed.
 func (e *Engine) chainDialer(id string, nodes []*config.Node, log *logbuf.Buffer) (api.DialFunc, func(), error) {
 	bin, err := e.XrayPath()
 	if err != nil {
@@ -722,7 +902,11 @@ func (e *Engine) chainDialer(id string, nodes []*config.Node, log *logbuf.Buffer
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg, err := xray.BuildProxyConfig(port, nodes, e.Store.Settings().XrayLogLevel)
+	level := e.Store.Settings().XrayLogLevel
+	if level != "debug" {
+		level = "info"
+	}
+	cfg, err := xray.BuildProxyConfig(port, nodes, level)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -734,12 +918,17 @@ func (e *Engine) chainDialer(id string, nodes []*config.Node, log *logbuf.Buffer
 		os.Remove(path)
 		return nil, nil, err
 	}
-	p, err := xray.Start(bin, path, log)
+	p, err := xray.Start(bin, path, &prefixWriter{b: log, prefix: T("[relay-chain xray] ", "[代理链 xray] ")})
 	if err != nil {
 		os.Remove(path)
 		return nil, nil, err
 	}
-	cleanup := func() { p.Stop(); os.Remove(path) }
+	log.Addf(T("temporary xray for the relay chain started (local SOCKS5 127.0.0.1:%d)", "代理链所用的临时 xray 已启动（本地 SOCKS5 127.0.0.1:%d）"), port)
+	cleanup := func() {
+		p.Stop()
+		os.Remove(path)
+		log.Add(T("temporary xray for the relay chain stopped", "代理链所用的临时 xray 已停止"))
+	}
 	d, err := proxy.SOCKS5("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil, proxy.Direct)
 	if err != nil {
 		cleanup()
@@ -835,6 +1024,102 @@ func (e *Engine) DeleteNode(ctx context.Context, ref string) error {
 			return err
 		}
 		d.RemoveNode(n.ID)
+		return nil
+	})
+	return err
+}
+
+// ---------------------------------------------------------------- server inbounds
+
+// Inbounds implements ctl.Controller.
+func (e *Engine) Inbounds(ctx context.Context) ([]*config.InboundProfile, error) {
+	return e.Store.Inbounds(), nil
+}
+
+// Inbound implements ctl.Controller.
+func (e *Engine) Inbound(ctx context.Context, ref string) (*config.InboundProfile, error) {
+	p, err := findInbound(e.Store.Snapshot(), ref)
+	if err != nil {
+		return nil, err
+	}
+	return config.Clone(p), nil
+}
+
+// checkInboundName validates the name of a server inbound library entry.
+func checkInboundName(d *config.Data, p *config.InboundProfile) error {
+	if p.Name == "" {
+		return usageMsg(T("the server inbound needs a name", "服务端入站需要名称"))
+	}
+	if strings.EqualFold(p.Name, ctl.InboundAuto) {
+		return usage(T("%q is reserved (it selects the automatic REALITY inbound)", "「%s」为保留名称（表示自动 REALITY 入站）"), p.Name)
+	}
+	for _, o := range d.Inbounds {
+		if o.ID != p.ID && strings.EqualFold(o.Name, p.Name) {
+			return conflict(T("a server inbound named %q already exists", "已存在名为「%s」的服务端入站"), p.Name)
+		}
+	}
+	return nil
+}
+
+// InboundWarnings are the non-fatal problems of a server inbound spec.
+func InboundWarnings(s *config.InboundSpec) []string {
+	w := xray.InboundFileProblems(s)
+	if PlaintextInbound(s) {
+		w = append(w, PlaintextInboundWarning())
+	}
+	return w
+}
+
+// PlaintextInboundWarning is shown for VLESS or Trojan without a security layer.
+func PlaintextInboundWarning() string {
+	return T("security \"none\" sends VLESS/Trojan unencrypted: it is only suitable for a LAN or for testing, and clients refuse it towards public addresses",
+		"安全层「无」会以明文传输 VLESS/Trojan：仅适用于内网或测试，客户端会拒绝向公网地址使用它")
+}
+
+// SaveInbound implements ctl.Controller. The entry is normalized (missing
+// credentials, keys and paths are generated) and validated. Servers that
+// copied an earlier version of it are not changed.
+func (e *Engine) SaveInbound(ctx context.Context, p *config.InboundProfile) (*ctl.InboundResult, error) {
+	if p == nil {
+		return nil, usageMsg(T("no server inbound given", "未提供服务端入站"))
+	}
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	out := config.Clone(p)
+	out.Name = strings.TrimSpace(out.Name)
+	if err := xray.NormalizeInbound(&out.InboundSpec); err != nil {
+		return nil, ctl.Wrap(ctl.CodeUsage, err)
+	}
+	if out.ID == "" {
+		out.ID = config.NewID()
+	}
+	if _, err := e.mutate(func(d *config.Data) error {
+		if err := checkInboundName(d, out); err != nil {
+			return err
+		}
+		if cur := d.Inbound(out.ID); cur != nil {
+			*cur = *out
+		} else {
+			d.Inbounds = append(d.Inbounds, config.Clone(out)) // never alias the returned value
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return &ctl.InboundResult{Inbound: out, Warnings: InboundWarnings(&out.InboundSpec)}, nil
+}
+
+// DeleteInbound implements ctl.Controller. Servers that copied the entry
+// keep their copy.
+func (e *Engine) DeleteInbound(ctx context.Context, ref string) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	_, err := e.mutate(func(d *config.Data) error {
+		p, err := findInbound(d, ref)
+		if err != nil {
+			return err
+		}
+		d.RemoveInbound(p.ID)
 		return nil
 	})
 	return err

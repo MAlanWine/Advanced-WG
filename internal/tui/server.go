@@ -13,6 +13,7 @@ import (
 	"advancedwg/internal/core"
 	"advancedwg/internal/ctl"
 	"advancedwg/internal/wg"
+	"advancedwg/internal/xray"
 )
 
 type statsMsg struct {
@@ -40,6 +41,7 @@ type serverScreen struct {
 	id     string
 	cursor int
 	stats  map[string]wg.PeerStatus
+	notice string // e.g. "clients must fetch again" after an edit (until the page is left)
 }
 
 func (s *serverScreen) Title() string { return T("Server", "服务端") }
@@ -138,10 +140,26 @@ func xrayServerDesc(sc *config.ServerConfig) string {
 	if !sc.XrayEnabled {
 		return sDim.Render(T("disabled (clients can only connect directly)", "未启用（客户端只能直连）"))
 	}
+	if sc.XrayInbound != nil {
+		return fmt.Sprintf("%d/tcp  %s", sc.XrayPort, inboundDesc(sc.XrayInbound))
+	}
 	if sc.XraySecurity == "reality" {
 		return fmt.Sprintf(T("%d/tcp  VLESS + REALITY  SNI=%s  target=%s", "%d/tcp  VLESS + REALITY  SNI=%s  目标=%s"), sc.XrayPort, sc.RealitySNI, sc.RealityDest)
 	}
 	return fmt.Sprintf(T("%d/tcp  VLESS (no security layer)", "%d/tcp  VLESS（无加密层）"), sc.XrayPort)
+}
+
+// xrayInboundSource tells where a server's Xray inbound comes from.
+func xrayInboundSource(sc *config.ServerConfig) string {
+	if sc.XrayInbound == nil {
+		return T("automatic VLESS + REALITY (default)", "自动 VLESS + REALITY（默认）")
+	}
+	from := sc.XrayInboundFrom
+	if from == "" {
+		from = "-"
+	}
+	return fmt.Sprintf(T("copied from %q (a copy: later edits of the library entry do not apply here)",
+		"复制自「%s」（副本：之后修改库条目不影响此处）"), from)
 }
 
 func (s *serverScreen) View(a *App) string {
@@ -156,17 +174,28 @@ func (s *serverScreen) View(a *App) string {
 	}
 	var b strings.Builder
 	b.WriteString("  " + section(T("Server: ", "服务端：")+inst.Name) + "\n")
-	b.WriteString(kvBlock([][2]string{
+	if s.notice != "" {
+		for _, l := range strings.Split(wrap(s.notice, a.w-4), "\n") {
+			b.WriteString("  " + sWarn.Render(l) + "\n")
+		}
+	}
+	rows := [][2]string{
 		{T("Status", "状态"), statusText(a, s.id)},
 		{T("Interface", "接口"), inst.Interface},
 		{T("Service port", "服务端口"), fmt.Sprintf(T("%d/tcp  HTTPS (authentication + config distribution)", "%d/tcp  HTTPS（鉴权 + 配置下发）"), sc.APIPort)},
 		{"WireGuard", fmt.Sprintf(T("%d/udp  subnet %s  server address %s  MTU %d", "%d/udp  网段 %s  服务端地址 %s  MTU %d"), sc.WGPort, sc.Subnet, srvIP, sc.MTU)},
 		{"Xray", xrayServerDesc(sc)},
-		{T("Access token", "接入令牌"), sAccent.Render(sc.Token)},
-		{T("Cert fingerprint", "证书指纹"), sc.Fingerprint},
-		{T("WG public key", "WG 公钥"), sc.PublicKey},
-		{T("Auto-start", "自动启动"), yesNo(inst.AutoStart)},
-	}))
+	}
+	if sc.XrayEnabled {
+		rows = append(rows, [2]string{T("Xray inbound", "Xray 入站"), xrayInboundSource(sc)})
+	}
+	rows = append(rows,
+		[2]string{T("Access token", "接入令牌"), sAccent.Render(sc.Token)},
+		[2]string{T("Cert fingerprint", "证书指纹"), sc.Fingerprint},
+		[2]string{T("WG public key", "WG 公钥"), sc.PublicKey},
+		[2]string{T("Auto-start", "自动启动"), yesNo(inst.AutoStart)},
+	)
+	b.WriteString(kvBlock(rows))
 	b.WriteString("\n\n  " + section(fmt.Sprintf(T("Clients (%d)", "客户端 (%d)"), len(sc.Peers))) + "\n")
 	if len(sc.Peers) == 0 {
 		b.WriteString(sDim.Render(T("     No clients yet. Press i for the join info, then create a client instance on the other machine.",
@@ -227,13 +256,28 @@ func accessInfo(inst *config.Instance) string {
 	b.WriteString(T("  - The server assigns each client a VPN address and a preshared key (PSK).\n",
 		"  - 服务端自动为每个客户端分配 VPN 地址并生成预共享密钥 (PSK)。\n"))
 	b.WriteString(T("  - On networks where UDP is throttled (QoS) or unreliable, clients can use the Xray mode:\n"+
-		"    WireGuard UDP goes into a local dokodemo-door, is carried over an encrypted VLESS(+REALITY)\n"+
-		"    TCP tunnel (optionally through relay nodes) to this host's Xray, then to the local WireGuard port.\n",
+		"    WireGuard UDP goes into a local dokodemo-door, is carried over an encrypted Xray TCP tunnel\n"+
+		"    (VLESS + REALITY by default; optionally through relay nodes) to this host's Xray, then to the local WireGuard port.\n",
 		"  - 在 UDP 被限速 (QoS) 或不稳定的网络中，客户端可选择「Xray 代理」方式：WireGuard 的 UDP 流量\n"+
-			"    进入本地 dokodemo-door，经加密的 VLESS(+REALITY) TCP 隧道（可经中转节点）到达本机 Xray，\n"+
+			"    进入本地 dokodemo-door，经加密的 Xray TCP 隧道（默认 VLESS + REALITY；可经中转节点）到达本机 Xray，\n"+
 			"    再转发到本机 WireGuard 端口。\n"))
-	if sc.XrayEnabled && sc.XraySecurity == "none" {
+	if sc.XrayEnabled && sc.XrayInbound == nil && sc.XraySecurity == "none" {
 		b.WriteString("  - " + core.PlainVLESSWarning() + "\n")
+	}
+	if sc.XrayEnabled && sc.XrayInbound != nil {
+		s := sc.XrayInbound
+		fmt.Fprintf(&b, T("  - Xray inbound: %s (copied from %s).\n", "  - Xray 入站：%s（复制自 %s）。\n"), xray.InboundSummary(s), orStr(sc.XrayInboundFrom, "-"))
+		if c := connectDesc(s.ConnectAddress, s.ConnectPort); c != "" {
+			fmt.Fprintf(&b, T("  - Clients dial %s instead of the server address (e.g. a CDN, which must forward to TCP %d on this host).\n",
+				"  - 客户端改为连接 %s（例如 CDN，它须转发到本机 TCP %d）。\n"), c, sc.XrayPort)
+		}
+		if core.PlaintextInbound(s) {
+			b.WriteString("  - " + core.PlaintextInboundWarning() + "\n")
+		}
+	}
+	if sc.XrayEnabled && len(sc.Peers) > 0 {
+		b.WriteString(T("  - After changing the Xray inbound or port, every client must fetch its config again (f on its client page).\n",
+			"  - 修改 Xray 入站或端口后，每个客户端都必须重新获取配置（在其客户端页面按 f）。\n"))
 	}
 	return b.String()
 }
@@ -266,7 +310,9 @@ func serverForm(a *App, existing *config.Instance) *form {
 	}
 	sc := inst.Server
 	xrayOn := func(f *form) bool { return f.flag("xray") }
-	reality := func(f *form) bool { return f.flag("xray") && f.choice("xray_sec") == "reality" }
+	auto := func(f *form) bool { return f.flag("xray") && f.choice("inbound") == inboundAuto }
+	reality := func(f *form) bool { return auto(f) && f.choice("xray_sec") == "reality" }
+	inOpts, inCur := inboundOptions(a, sc)
 
 	f := &form{title: T("New server", "新建服务端")}
 	if !isNew {
@@ -289,10 +335,12 @@ func serverForm(a *App, existing *config.Instance) *form {
 		numF("mtu", "MTU", sc.MTU, T("WireGuard interface MTU, default 1420", "WireGuard 接口 MTU，默认 1420")),
 		toggleF("xray", T("Enable Xray", "启用 Xray"), sc.XrayEnabled, T("Lets clients carry WireGuard over an encrypted Xray (VLESS) TCP tunnel, for networks where UDP is throttled or unreliable",
 			"开启后客户端可通过加密的 Xray (VLESS) TCP 隧道承载 WireGuard，适用于 UDP 被限速或不稳定的网络")),
-		numF("xray_port", T("Xray port", "Xray 端口"), sc.XrayPort, T("Xray VLESS inbound port (TCP). 443 is recommended with REALITY",
-			"Xray VLESS 入站监听端口（TCP）。使用 REALITY 时建议 443")).when(xrayOn),
+		selectF("inbound", T("Xray inbound", "Xray 入站"), inOpts, inCur, T("Auto REALITY (VLESS + REALITY, generated keys, zero config) or a profile from \"Server inbounds\". Picking a profile copies it: later edits of the profile do not change this server. A profile with its own port sets the Xray port unless you change the port below",
+			"自动 REALITY（VLESS + REALITY，自动生成密钥，无需配置），或「服务端入站」中的一项。选择即复制：之后修改该条目不会影响本服务端。条目自带端口时会设置 Xray 端口（除非你同时修改了下方端口）")).when(xrayOn),
+		numF("xray_port", T("Xray port", "Xray 端口"), sc.XrayPort, T("Xray inbound port (TCP). 443 is recommended with REALITY",
+			"Xray 入站监听端口（TCP）。使用 REALITY 时建议 443")).when(xrayOn),
 		selectF("xray_sec", T("Xray security", "Xray 安全层"), []option{{"reality", T("REALITY (recommended)", "REALITY（推荐）")}, {"none", T("none (LAN/testing only)", "无（仅内网/测试）")}},
-			sc.XraySecurity, T("REALITY provides TLS 1.3 encryption without needing a certificate", "REALITY 无需证书即可提供 TLS 1.3 加密")).when(xrayOn).
+			sc.XraySecurity, T("REALITY provides TLS 1.3 encryption without needing a certificate", "REALITY 无需证书即可提供 TLS 1.3 加密")).when(auto).
 			warning(func(f *form) string {
 				if f.choice("xray_sec") == "none" {
 					return core.PlainVLESSWarning()
@@ -320,10 +368,24 @@ func serverForm(a *App, existing *config.Instance) *form {
 		}
 		if f.flag("xray") {
 			o.XrayPort = ctl.Ptr(f.num("xray_port"))
-			o.XraySecurity = ctl.Ptr(f.choice("xray_sec"))
-			if f.choice("xray_sec") == "reality" {
-				o.RealityDest = ctl.Ptr(f.str("reality_dest"))
-				o.RealitySNI = ctl.Ptr(f.str("reality_sni"))
+			switch pick := f.choice("inbound"); pick {
+			case inboundKeep: // keep the current copy
+			case inboundAuto:
+				if sc.XrayInbound != nil {
+					o.Inbound = ctl.Ptr(ctl.InboundAuto)
+				}
+				o.XraySecurity = ctl.Ptr(f.choice("xray_sec"))
+				if f.choice("xray_sec") == "reality" {
+					o.RealityDest = ctl.Ptr(f.str("reality_dest"))
+					o.RealitySNI = ctl.Ptr(f.str("reality_sni"))
+				}
+			default: // copy a library entry (by ID)
+				o.Inbound = ctl.Ptr(pick)
+				for _, p := range a.snap.inbounds {
+					if p.ID == pick && p.Port > 0 && f.num("xray_port") == sc.XrayPort {
+						o.XrayPort = nil // the port field was not changed: the profile's port applies
+					}
+				}
 			}
 		}
 		var v *ctl.InstanceView
@@ -345,7 +407,17 @@ func serverForm(a *App, existing *config.Instance) *form {
 		}
 		a.Pop()
 		msg := T("saved ", "已保存 ") + name
-		a.Flash(msg)
+		after := v.Instance.Server
+		if after != nil && len(after.Peers) > 0 && core.ClientParamsChanged(sc, after) {
+			// clients do not notice changed Xray parameters on their own
+			notice := core.RefetchNotice(name)
+			a.Flash(notice)
+			if s, ok := a.top().(*serverScreen); ok && s.id == id {
+				s.notice = notice
+			}
+		} else {
+			a.Flash(msg)
+		}
 		return applyResult(a, id, msg), nil
 	}
 	return f

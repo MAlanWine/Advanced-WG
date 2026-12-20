@@ -39,6 +39,8 @@ func helpText(topic string) string {
 		body = clientHelp()
 	case "node", "nodes":
 		body = nodeHelp()
+	case "inbound", "inbounds":
+		body = inboundHelp()
 	case "instance", "instances":
 		body = instanceHelp()
 	case "logs", "log":
@@ -66,6 +68,7 @@ Commands:
   server     create, change and inspect server instances; join URLs, tokens, clients
   client     create, change and inspect client instances; fetch the config
   node       Xray relay node library: import, add, set, list, show, link, test, delete
+  inbound    server inbound library (Xray inbounds a server can copy): add, set, list, show, delete
   instance   list, status, start, stop, restart, enable, disable, delete
   logs       show or follow (-f) the log of an instance
   settings   show or change global settings
@@ -91,7 +94,8 @@ configuration commands (create, set, show, list, delete, import, apply, export, 
 edit state.json directly under its file lock, and runtime commands (instance
 start/stop/restart/status, logs, server peers) fail with exit code 6.
 Query commands accept --json (stable output, documented in docs/USAGE.md).
-Destructive commands require --yes. Instances and nodes can be given by name or ID.
+Destructive commands require --yes. Instances, nodes and server inbounds can be given
+by name or ID.
 
 Environment:
   ADVANCED_WG_HOME, ADVANCED_WG_LANG, ADVANCED_WG_SOCKET
@@ -108,6 +112,7 @@ Run 'advanced-wg <command> --help' for the flags of a command.
   server     创建、修改、查看服务端实例；接入串、令牌、客户端管理
   client     创建、修改、查看客户端实例；获取配置
   node       Xray 中转节点库：import、add、set、list、show、link、test、delete
+  inbound    服务端入站库（服务端可复制的 Xray 入站）：add、set、list、show、delete
   instance   list、status、start、stop、restart、enable、disable、delete
   logs       查看或持续跟踪 (-f) 实例日志
   settings   查看或修改全局设置
@@ -132,7 +137,7 @@ Run 'advanced-wg <command> --help' for the flags of a command.
 delete、import、apply、export 等）在文件锁保护下直接修改 state.json；运行类命令
 （instance start/stop/restart/status、logs、server peers）以退出码 6 报错。
 查询命令支持 --json（输出格式稳定，见 docs/USAGE.zh-CN.md）。破坏性操作必须加 --yes。
-实例和节点可以用名称或 ID 指定。
+实例、节点和服务端入站可以用名称或 ID 指定。
 
 环境变量:
   ADVANCED_WG_HOME、ADVANCED_WG_LANG、ADVANCED_WG_SOCKET
@@ -160,17 +165,24 @@ Options of create / set:
   --wg-port P              WireGuard UDP port (default 51820)
   --subnet CIDR            VPN subnet (default 10.66.0.0/24)
   --mtu N                  MTU (default 1420)
-  --xray | --no-xray       enable or disable the Xray (VLESS over TCP) inbound
+  --xray | --no-xray       enable or disable the Xray inbound
   --xray-port P            Xray TCP port (default 8443)
-  --xray-security S        reality | none ("none" is only for a LAN or testing)
-  --reality-dest HOST:PORT REALITY target, e.g. www.microsoft.com:443
-  --reality-sni NAME       REALITY server name
+  --inbound NAME|auto      copy a server inbound library entry into the server (see
+                           'advanced-wg inbound --help'); "auto" returns to the
+                           automatic VLESS + REALITY inbound (the default). The copy
+                           does not follow later edits of the entry: pick it again.
+  --xray-security S        automatic inbound: reality | none ("none": LAN or testing only)
+  --reality-dest HOST:PORT automatic inbound: REALITY target, e.g. www.microsoft.com:443
+  --reality-sni NAME       automatic inbound: REALITY server name
   --autostart[=false]      start with the service
   --if-not-exists          (create) if the server exists, print it and exit 0
 
 Changes to a running instance are applied right away; the command waits until
 they are applied (up to 60s) and prints the method (hot update or restart).
 --no-wait returns immediately. Exit code 1 if applying failed.
+When a change alters what clients receive (inbound, Xray port, REALITY settings),
+every client must run 'advanced-wg client fetch <name>' again; set prints a note.
+After renewing a TLS certificate of the inbound run 'advanced-wg instance restart NAME'.
 `, `用法:
   advanced-wg server create --name 名称 [选项] [--if-not-exists] [--json]
   advanced-wg server set 名称 [选项] [--no-wait] [--json]
@@ -188,16 +200,23 @@ create / set 的选项:
   --wg-port 端口           WireGuard UDP 端口（默认 51820）
   --subnet CIDR            VPN 网段（默认 10.66.0.0/24）
   --mtu N                  MTU（默认 1420）
-  --xray | --no-xray       启用或停用 Xray（VLESS over TCP）入站
+  --xray | --no-xray       启用或停用 Xray 入站
   --xray-port 端口         Xray TCP 端口（默认 8443）
-  --xray-security S        reality | none（none 仅适用于内网或测试）
-  --reality-dest 主机:端口 REALITY 目标，如 www.microsoft.com:443
-  --reality-sni 名称       REALITY 服务器名
+  --inbound 名称|auto      把服务端入站库中的条目复制到服务端（见
+                           'advanced-wg inbound --help'）；auto 表示恢复为自动
+                           VLESS + REALITY 入站（默认）。副本不会随条目后续的修改而变化，
+                           需重新选用。
+  --xray-security S        自动入站：reality | none（none 仅适用于内网或测试）
+  --reality-dest 主机:端口 自动入站：REALITY 目标，如 www.microsoft.com:443
+  --reality-sni 名称       自动入站：REALITY 服务器名
   --autostart[=false]      随服务启动
   --if-not-exists          （create）服务端已存在时输出它并以 0 退出
 
 对运行中实例的修改会立即应用；命令会等待应用完成（最多 60 秒）并输出应用方式
 （热更新或重启）。--no-wait 立即返回。应用失败时退出码为 1。
+修改影响客户端收到的参数时（入站、Xray 端口、REALITY 设置），每个客户端都必须重新运行
+'advanced-wg client fetch <名称>'；set 会输出提示。
+更新入站的 TLS 证书后，请运行 'advanced-wg instance restart 名称'。
 `)
 }
 
@@ -272,6 +291,9 @@ Fields (same as the TUI node form):
   --network (tcp|ws|grpc|httpupgrade|xhttp) --security (none|tls|reality)
   --sni --alpn --fingerprint --public-key --short-id --spider-x --path --host
   --allow-insecure[=false]
+
+Nodes are relay/upstream hops of a client's chain only. Server inbounds are a
+separate library ('advanced-wg inbound'); the two cannot be converted.
 `, `用法:
   advanced-wg node import (--link 链接 | --file 文件 | --file - | --subscription URL) [--json]
   advanced-wg node add --name 名称 --protocol 协议 --address 地址 --port 端口 [字段] [--json]
@@ -288,6 +310,128 @@ Fields (same as the TUI node form):
   --network (tcp|ws|grpc|httpupgrade|xhttp) --security (none|tls|reality)
   --sni --alpn --fingerprint --public-key --short-id --spider-x --path --host
   --allow-insecure[=false]
+
+节点只用作客户端代理链中的中转/上游节点。服务端入站是独立的库（'advanced-wg inbound'），
+两者不能相互转换。
+`)
+}
+
+func inboundHelp() string {
+	return i18n.T(`Usage:
+  advanced-wg inbound add --name NAME --protocol P [fields] [--json]
+  advanced-wg inbound set INBOUND [fields] [--json]
+  advanced-wg inbound list [--json]
+  advanced-wg inbound show INBOUND [--json]   (credentials and the REALITY private key are not shown)
+  advanced-wg inbound delete INBOUND --yes [--json]
+  advanced-wg server create|set NAME --inbound INBOUND|auto
+
+The server inbound library holds Xray inbounds a server can use instead of the
+automatic VLESS + REALITY inbound. It is separate from the relay node library
+('advanced-wg node'); the two cannot be converted. A server COPIES an entry
+(server set NAME --inbound INBOUND): later edits or deletion of the entry do not
+change the server; pick it again to use the new parameters, or --inbound auto
+to return to automatic REALITY. Clients must fetch their config again afterwards.
+
+Protocol, security layer and transport (the first is the default):
+  vless        reality: tcp, xhttp, grpc
+               tls:     tcp, ws, httpupgrade, xhttp, grpc
+               none:    tcp, ws, httpupgrade, xhttp, grpc (LAN or testing only)
+  trojan       tls:     tcp, ws, httpupgrade, xhttp, grpc
+               none:    (LAN or testing only)
+  vmess        none or tls: tcp, ws, xhttp
+  shadowsocks  none: tcp (Shadowsocks 2022)
+WireGuard UDP always travels over TCP: no kcp/quic, no h3, Shadowsocks clients
+carry UDP over TCP (XUDP).
+
+Fields:
+  --name NAME                   entry name (unique; "auto" is reserved)
+  --protocol P                  vless | vmess | trojan | shadowsocks
+  --port P                      Xray TCP port set on a server that copies the entry
+                                (0 or absent: keep the server's --xray-port)
+  --uuid ID                     vless/vmess (generated if absent)
+  --password PW                 trojan password, or Shadowsocks key (base64; generated if absent)
+  --method M                    2022-blake3-aes-128-gcm | 2022-blake3-aes-256-gcm |
+                                2022-blake3-chacha20-poly1305
+  --network N                   tcp | ws | httpupgrade | xhttp | grpc
+  --path P                      ws/httpupgrade/xhttp path or gRPC service name (generated if absent)
+  --host H                      HTTP Host header (ws/httpupgrade/xhttp)
+  --security S                  none | tls | reality
+  --cert-file F --key-file F    tls: PEM certificate and key files on the server
+  --alpn LIST                   tls: h2 and/or http/1.1 (h3 is refused)
+  --pin-cert[=false]            tls: clients pin the certificate's SHA-256 (self-signed certificates;
+                                clients must fetch again after the certificate changes)
+  --reality-dest HOST:PORT      reality target (default www.microsoft.com:443)
+  --reality-server-names LIST   reality server names (default: the target host)
+  --reality-private-key K       reality key (generated if absent; the public key is derived)
+  --reality-short-id HEX        reality short ID (generated if absent)
+  --connect-address HOST        address clients dial instead of the server address (CDN domain)
+  --connect-port P              port clients dial (default: the server's Xray port)
+  --sni NAME                    TLS server name clients send (tls: default Host; reality:
+                                default the first server name)
+  --fingerprint F               client TLS fingerprint (default chrome)
+
+Example (behind a CDN that forwards to the server's port 443 with TLS):
+  advanced-wg inbound add cdn-ws --protocol vless --security tls --network ws \
+      --cert-file /etc/ssl/cdn.pem --key-file /etc/ssl/cdn.key \
+      --host cdn.example.com --connect-address cdn.example.com --port 443
+  advanced-wg server set edge --inbound cdn-ws
+`, `用法:
+  advanced-wg inbound add --name 名称 --protocol 协议 [字段] [--json]
+  advanced-wg inbound set 入站 [字段] [--json]
+  advanced-wg inbound list [--json]
+  advanced-wg inbound show 入站 [--json]      （不显示凭据和 REALITY 私钥）
+  advanced-wg inbound delete 入站 --yes [--json]
+  advanced-wg server create|set 名称 --inbound 入站|auto
+
+服务端入站库保存服务端可用来代替自动 VLESS + REALITY 入站的 Xray 入站。它与中转节点库
+（'advanced-wg node'）相互独立，两者不能相互转换。服务端会“复制”条目
+（server set 名称 --inbound 入站）：之后修改或删除条目不会影响该服务端；要使用新参数请
+重新选用，或用 --inbound auto 恢复为自动 REALITY。之后客户端必须重新获取配置。
+
+协议、安全层与传输方式（第一个为默认值）:
+  vless        reality：tcp、xhttp、grpc
+               tls：    tcp、ws、httpupgrade、xhttp、grpc
+               none：   tcp、ws、httpupgrade、xhttp、grpc（仅限内网或测试）
+  trojan       tls：    tcp、ws、httpupgrade、xhttp、grpc
+               none：   （仅限内网或测试）
+  vmess        none 或 tls：tcp、ws、xhttp
+  shadowsocks  none：tcp（Shadowsocks 2022）
+WireGuard 的 UDP 始终经 TCP 传输：不提供 kcp/quic，不允许 h3，Shadowsocks 客户端以
+UDP over TCP（XUDP）方式传输 UDP。
+
+字段:
+  --name 名称                   条目名称（唯一；auto 为保留名称）
+  --protocol 协议               vless | vmess | trojan | shadowsocks
+  --port 端口                   复制该条目的服务端所使用的 Xray TCP 端口
+                                （0 或不填：沿用服务端的 --xray-port）
+  --uuid ID                     vless/vmess（不填则自动生成）
+  --password 密码               trojan 密码，或 Shadowsocks 密钥（base64；不填则自动生成）
+  --method 方式                 2022-blake3-aes-128-gcm | 2022-blake3-aes-256-gcm |
+                                2022-blake3-chacha20-poly1305
+  --network 传输                tcp | ws | httpupgrade | xhttp | grpc
+  --path 路径                   ws/httpupgrade/xhttp 路径或 gRPC 服务名（不填则自动生成）
+  --host 主机                   HTTP Host 头（ws/httpupgrade/xhttp）
+  --security 安全层             none | tls | reality
+  --cert-file 文件 --key-file 文件
+                                tls：服务器上的 PEM 证书和私钥文件
+  --alpn 列表                   tls：h2 和/或 http/1.1（拒绝 h3）
+  --pin-cert[=false]            tls：客户端固定证书的 SHA-256（自签名证书；证书变更后
+                                客户端必须重新获取配置）
+  --reality-dest 主机:端口      reality 目标（默认 www.microsoft.com:443）
+  --reality-server-names 列表   reality 服务器名（默认：目标主机）
+  --reality-private-key 私钥    reality 私钥（不填则自动生成；公钥自动推导）
+  --reality-short-id 十六进制   reality short ID（不填则自动生成）
+  --connect-address 主机        客户端代替服务器地址去连接的地址（CDN 域名）
+  --connect-port 端口           客户端连接的端口（默认：服务端的 Xray 端口）
+  --sni 名称                    客户端发送的 TLS 服务器名（tls：默认为 Host；reality：
+                                默认为第一个服务器名）
+  --fingerprint 指纹            客户端 TLS 指纹（默认 chrome）
+
+示例（位于 CDN 之后，CDN 以 TLS 回源到服务器的 443 端口）:
+  advanced-wg inbound add cdn-ws --protocol vless --security tls --network ws \
+      --cert-file /etc/ssl/cdn.pem --key-file /etc/ssl/cdn.key \
+      --host cdn.example.com --connect-address cdn.example.com --port 443
+  advanced-wg server set edge --inbound cdn-ws
 `)
 }
 
@@ -352,24 +496,24 @@ func applyHelp() string {
   advanced-wg export [-o FILE] [--include-secrets] [--json]
 
 apply makes the configuration match a network.yaml (settings, servers, clients,
-nodes; matched by name). Applying the same file again changes nothing.
+nodes, inbounds; matched by name). Applying the same file again changes nothing.
   --dry-run   only print the planned changes
-  --prune     also delete instances and nodes that are not in the file
+  --prune     also delete instances, nodes and server inbounds that are not in the file
 token_file (relative to the YAML file) and token_env are read by this command.
 
 export writes YAML to standard output (or -o FILE). Private keys, tokens and
-node credentials are only included with --include-secrets. See examples/network.yaml.
+node/inbound credentials are only included with --include-secrets. See examples/network.yaml.
 `, `用法:
   advanced-wg apply -f 文件|- [--dry-run] [--prune] [--no-wait] [--json]
   advanced-wg export [-o 文件] [--include-secrets] [--json]
 
-apply 让配置与 network.yaml 一致（settings、servers、clients、nodes，按名称匹配），
-重复执行结果不变。
+apply 让配置与 network.yaml 一致（settings、servers、clients、nodes、inbounds，
+按名称匹配），重复执行结果不变。
   --dry-run   只输出计划的变更
-  --prune     同时删除文件中没有的实例和节点
+  --prune     同时删除文件中没有的实例、节点和服务端入站
 token_file（相对于 YAML 文件）和 token_env 由本命令读取。
 
-export 把 YAML 输出到标准输出（或 -o 文件）。私钥、令牌和节点凭据只有加
+export 把 YAML 输出到标准输出（或 -o 文件）。私钥、令牌和节点/入站凭据只有加
 --include-secrets 才会导出。示例见 examples/network.yaml。
 `)
 }

@@ -52,6 +52,9 @@ type desired struct {
 	xray     []byte // nil = no xray
 	layout   *xray.Layout
 	xrayDesc string
+	// xrayInbound is the server's copied inbound (nil = auto REALITY); its
+	// certificate files are checked before xray starts.
+	xrayInbound *config.InboundSpec
 
 	apiPort int // server: config service
 	apiCert string
@@ -109,13 +112,18 @@ func buildDesired(d *config.Data, in *config.Instance) (*desired, error) {
 			cfg, err := xray.BuildServerConfig(xray.ServerParams{
 				Port: sc.XrayPort, WGPort: sc.WGPort, UUID: sc.XrayUUID, Security: sc.XraySecurity,
 				PrivateKey: sc.RealityPrivateKey, Dest: sc.RealityDest, SNI: sc.RealitySNI, ShortID: sc.RealityShortID,
-				LogLevel: lvl, APIPort: in.XrayAPIPort,
+				LogLevel: lvl, APIPort: in.XrayAPIPort, Inbound: sc.XrayInbound,
 			})
 			if err != nil {
 				return nil, err
 			}
 			nd.xray = cfg
-			nd.xrayDesc = fmt.Sprintf("TCP %d, %s", sc.XrayPort, sc.XraySecurity)
+			if sc.XrayInbound != nil {
+				nd.xrayInbound = sc.XrayInbound
+				nd.xrayDesc = fmt.Sprintf("TCP %d, %s", sc.XrayPort, xray.InboundSummary(sc.XrayInbound))
+			} else {
+				nd.xrayDesc = fmt.Sprintf("TCP %d, %s", sc.XrayPort, sc.XraySecurity)
+			}
 		}
 	case config.KindClient:
 		cc := in.Client
@@ -133,7 +141,7 @@ func buildDesired(d *config.Data, in *config.Instance) (*desired, error) {
 				return nil, errors.New(T("the server has Xray disabled; the Xray connection mode is unavailable",
 					"服务端未启用 Xray，无法使用 Xray 连接方式"))
 			}
-			if err := CheckPlainVLESS(rc.Xray.Security, cc.ServerHost); err != nil {
+			if err := CheckPlaintext(rc.Xray, cc.ServerHost); err != nil {
 				return nil, err
 			}
 			var nodes []*config.Node
@@ -204,6 +212,37 @@ func CheckPlainVLESS(security, host string) error {
 	return ctl.Errorf(ctl.CodeUsage, T(
 		"the server's Xray has no security layer (none), and Xray only allows plain VLESS to private/LAN addresses, but %s is public: enable REALITY on the server (advanced-wg server set <name> --xray-security reality) or use a LAN address",
 		"服务端 Xray 未启用加密层（none），而 Xray 只允许向内网/私有地址发起无加密的 VLESS 连接，%s 是公网地址：请在服务端启用 REALITY（advanced-wg server set <名称> --xray-security reality），或使用内网地址"), host)
+}
+
+// CheckPlaintext refuses plaintext towards a public address: VLESS or Trojan
+// with security "none" is only allowed to private/LAN addresses (Xray
+// refuses plain VLESS to public addresses, and plain Trojan would expose the
+// password). Shadowsocks 2022 and VMess carry their own encryption, so
+// "none" is fine for them. host is the server address the client knows; a
+// connect address in the parameters is what is actually dialed.
+func CheckPlaintext(p *config.XrayParams, host string) error {
+	if p == nil {
+		return nil
+	}
+	dial := xray.ServerDialHost(host, p)
+	switch p.Protocol {
+	case "", "vless":
+		return CheckPlainVLESS(p.Security, dial)
+	case "trojan":
+		if p.Security != "none" || IsPrivateHost(dial) {
+			return nil
+		}
+		return ctl.Errorf(ctl.CodeUsage, T(
+			"the server's Xray inbound is Trojan without a security layer (none), which is only allowed to private/LAN addresses, but %s is public: give the server an inbound with TLS (advanced-wg server set <name> --inbound <profile>) or use a LAN address",
+			"服务端 Xray 入站为无加密层（none）的 Trojan，只允许用于内网/私有地址，而 %s 是公网地址：请为服务端选用带 TLS 的入站（advanced-wg server set <名称> --inbound <入站>），或使用内网地址"), dial)
+	}
+	return nil
+}
+
+// PlaintextInbound reports whether a copied inbound sends its credentials
+// unencrypted (VLESS or Trojan without a security layer).
+func PlaintextInbound(s *config.InboundSpec) bool {
+	return s != nil && s.Security == "none" && (s.Protocol == "vless" || s.Protocol == "trojan")
 }
 
 // IsPrivateHost reports whether host is a private/loopback/link-local IP or
@@ -458,12 +497,24 @@ func (e *Engine) writeXrayConfig(bin, path string, cfg []byte) error {
 	return os.Rename(tmp, path)
 }
 
+// checkXrayFiles fails clearly when a server's TLS certificate or key file
+// cannot be read (xray reads them when it starts).
+func checkXrayFiles(nd *desired) error {
+	if p := xray.InboundFileProblems(nd.xrayInbound); len(p) > 0 {
+		return errors.New(T("cannot start xray: ", "无法启动 xray：") + strings.Join(p, "; "))
+	}
+	return nil
+}
+
 func (e *Engine) startXray(rt *instRuntime, nd *desired) error {
 	bin, err := e.XrayPath()
 	if err != nil {
 		return err
 	}
 	rt.xrayBin = bin
+	if err := checkXrayFiles(nd); err != nil {
+		return err
+	}
 	path := e.xrayConfPath(rt.id, "")
 	if err := e.writeXrayConfig(bin, path, nd.xray); err != nil {
 		return err
@@ -798,6 +849,9 @@ func (e *Engine) updateXray(rt *instRuntime, od, nd *desired) (method, note stri
 			return ctl.ApplyRestart, "", err
 		}
 		return ctl.ApplyRestart, "", nil
+	}
+	if err := checkXrayFiles(nd); err != nil {
+		return ctl.ApplyNone, "", err
 	}
 	path := e.xrayConfPath(rt.id, "")
 	if err := e.writeXrayConfig(rt.xr.bin, path, nd.xray); err != nil {

@@ -72,6 +72,7 @@ type confirmBox struct {
 type snapshot struct {
 	insts    []ctl.InstanceView
 	nodes    []*config.Node
+	inbounds []*config.InboundProfile
 	settings config.Settings
 	err      error
 }
@@ -93,6 +94,7 @@ type App struct {
 	flashErr  bool
 	flashTime time.Time
 	busy      string
+	fetchErrs map[string]string // instance ID -> last failed config fetch (UI goroutine only)
 	confirm   *confirmBox
 	admin     bool
 	ticks     int
@@ -262,7 +264,9 @@ func (a *App) refresh() {
 		a.snap.err = err
 		return
 	}
-	a.snap = snapshot{insts: insts, nodes: nodes, settings: *st}
+	// best effort: a service from before 0.4 has no server inbound library
+	inbounds, _ := a.ctl.Inbounds(ctx)
+	a.snap = snapshot{insts: insts, nodes: nodes, inbounds: inbounds, settings: *st}
 }
 
 // loadInfo refreshes the controller's process information.

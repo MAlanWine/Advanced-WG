@@ -22,7 +22,8 @@ A cross-platform (Windows / macOS / Linux) tool for building **private WireGuard
 
 - **Server instances** - service port (HTTPS; authentication + config distribution), WireGuard port and Xray (VLESS + REALITY) port; automatic address allocation, per-client preshared keys, live peer updates without restarting the interface.
 - **Client instances** - join with a join URL; connect **directly** or through the **Xray transport**, optionally via a chain of relay nodes.
-- **Xray node library** - import share links (vless / vmess / trojan / ss / socks / http) or subscriptions, add nodes manually, test latency, export share links.
+- **Relay node library** (client side) - import share links (vless / vmess / trojan / ss / socks / http) or subscriptions, add nodes manually, test latency, export share links.
+- **Server inbound library** (server side) - besides the default automatic VLESS + REALITY inbound, a server can copy an inbound profile: VLESS / Trojan over TLS with your own certificate, WebSocket / HTTPUpgrade / XHTTP behind a CDN (separate client connect address), VLESS + REALITY over XHTTP or gRPC, Shadowsocks 2022, VMess; WireGuard UDP always travels over TCP. See [Tutorial D](docs/USAGE.md#6-tutorial-d---the-server-inbound-library).
 - **System service** - `advanced-wg install` registers a systemd / launchd / Windows service; instances keep running when no one is logged in.
 - **Command line for automation** - every TUI operation is also a non-interactive command with `--json` output and documented exit codes; a declarative `network.yaml` can be applied idempotently.
 - **Hot updates** - relay chains, peers and the direct/Xray switch change without restarting the instance, with drift detection and automatic fallback to a restart.
@@ -112,19 +113,20 @@ On Windows run the same commands without `sudo` in an elevated terminal. **Or ju
 
 The detailed guide is **[docs/USAGE.md](docs/USAGE.md)** ([简体中文](docs/USAGE.zh-CN.md)):
 
-1. [Concepts](docs/USAGE.md#1-concepts) - service, instances, node library, service / embedded / offline mode, data directory, permissions, language
+1. [Concepts](docs/USAGE.md#1-concepts) - service, instances, relay nodes and server inbounds, service / embedded / offline mode, data directory, permissions, language
 2. [Installation](docs/USAGE.md#2-installation) - prerequisites and service install per OS, upgrade, migration, uninstall
 3. [Tutorial A](docs/USAGE.md#3-tutorial-a---two-machines-direct-wireguard) - two machines, direct WireGuard
 4. [Tutorial B](docs/USAGE.md#4-tutorial-b---xray-transport-with-reality) - Xray transport with REALITY
 5. [Tutorial C](docs/USAGE.md#5-tutorial-c---relay-chains-through-nodes) - relay chains through nodes
-6. [Tutorial D](docs/USAGE.md#6-tutorial-d---declarative-configuration-with-apply-and-export) - declarative configuration with apply and export
-7. [Using the terminal UI](docs/USAGE.md#7-using-the-terminal-ui) - screens and keys
-8. [Operations](docs/USAGE.md#8-operations) - logs, status and sync fields, auto-start, restarts, file locations
-9. [Command-line reference](docs/USAGE.md#9-command-line-reference) - all commands and flags, environment, exit codes, JSON output
-10. [network.yaml reference](docs/USAGE.md#10-networkyaml-reference)
-11. [Internals](docs/USAGE.md#11-internals-hot-updates-process-supervision-security) - hot updates, process supervision, security model
-12. [Troubleshooting](docs/USAGE.md#12-troubleshooting)
-13. [Verifying a new installation](docs/USAGE.md#13-verifying-a-new-installation) - checklist for administrators
+6. [Tutorial D](docs/USAGE.md#6-tutorial-d---the-server-inbound-library) - the server inbound library: other protocols, TLS certificates, CDN
+7. [Tutorial E](docs/USAGE.md#7-tutorial-e---declarative-configuration-with-apply-and-export) - declarative configuration with apply and export
+8. [Using the terminal UI](docs/USAGE.md#8-using-the-terminal-ui) - screens and keys
+9. [Operations](docs/USAGE.md#9-operations) - logs, status and sync fields, auto-start, restarts, file locations
+10. [Command-line reference](docs/USAGE.md#10-command-line-reference) - all commands and flags, environment, exit codes, JSON output
+11. [network.yaml reference](docs/USAGE.md#11-networkyaml-reference)
+12. [Internals](docs/USAGE.md#12-internals-hot-updates-process-supervision-security) - hot updates, process supervision, security model
+13. [Troubleshooting](docs/USAGE.md#13-troubleshooting)
+14. [Verifying a new installation](docs/USAGE.md#14-verifying-a-new-installation) - checklist for administrators
 
 `advanced-wg help [command]` prints the built-in help. A commented `network.yaml` example is in [examples/network.yaml](examples/network.yaml).
 
@@ -152,7 +154,7 @@ Full details: [Security model](docs/USAGE.md#security-model).
 
 Covered by automated tests: the `state.json` file lock across processes; join URL parsing and formatting; exit codes; `apply` / `export` round trips; the control API end to end with the command line (with a fake WireGuard backend), including the permission-denied path; `install --dry-run` snapshots for Linux, macOS and Windows; hot updates with a real xray binary (chain switch under traffic, fallback after a failure, kill and restart, drift repair).
 
-**Not verified on real systems yet:** real service installation and real WireGuard interfaces (they need administrator rights); wgctrl against real interfaces; macOS and Linux at all (these builds are only cross-compiled so far). The [verification checklist](docs/USAGE.md#13-verifying-a-new-installation) describes how to test a new installation.
+**Not verified on real systems yet:** real service installation and real WireGuard interfaces (they need administrator rights); wgctrl against real interfaces; macOS and Linux at all (these builds are only cross-compiled so far). The [verification checklist](docs/USAGE.md#14-verifying-a-new-installation) describes how to test a new installation.
 
 ## Build and test
 

@@ -253,6 +253,9 @@ func (a *app) run(args []string) error {
 	case "node", "nodes":
 		a.path = "node"
 		return a.cmdNode(sub)
+	case "inbound", "inbounds":
+		a.path = "inbound"
+		return a.cmdInbound(sub)
 	case "instance", "instances":
 		a.path = "instance"
 		return a.cmdInstance(sub)

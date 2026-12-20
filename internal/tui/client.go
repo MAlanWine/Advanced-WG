@@ -36,17 +36,46 @@ func (s *clientScreen) Init(a *App) tea.Cmd {
 	return statsCmd(a, s.id)
 }
 
+// fetchConfig fetches the client's config in the background. A failure is
+// also kept (fetchErrs) and shown in full on the client page: the status bar
+// has room for one line only, and a relay-chain failure explains itself at
+// length (which hop, how to test the nodes, how to clear the chain).
 func fetchConfig(a *App, id string) tea.Cmd {
 	c := a.ctl
-	return a.Run(T("authenticating with the server and fetching config ..", "正在连接服务端完成鉴权并获取配置 .."), func() (string, error) {
+	return a.Do(T("authenticating with the server and fetching config ..", "正在连接服务端完成鉴权并获取配置 .."), func() opDoneMsg {
 		ctx, cancel := ctxTimeout(time.Minute)
 		defer cancel()
 		res, err := c.FetchClientConfig(ctx, id)
-		if err != nil {
-			return "", err
+		keep := func(a *App) tea.Cmd {
+			if a.fetchErrs == nil {
+				a.fetchErrs = map[string]string{}
+			}
+			if err != nil {
+				a.fetchErrs[id] = err.Error()
+			} else {
+				delete(a.fetchErrs, id)
+			}
+			return nil
 		}
-		return res.Message, nil
+		if err != nil {
+			return opDoneMsg{err: err, after: keep}
+		}
+		return opDoneMsg{text: res.Message, after: keep}
 	})
+}
+
+// fetchErrView renders the last failed fetch of a client, wrapped to the width.
+func fetchErrView(a *App, id string) string {
+	e := a.fetchErrs[id]
+	if e == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n  " + section(T("Last fetch failed", "上次获取配置失败")) + "\n")
+	for _, l := range strings.Split(wrap(e, a.w-6), "\n") {
+		b.WriteString("\n    " + sErr.Render(l))
+	}
+	return b.String()
 }
 
 func (s *clientScreen) Update(a *App, msg tea.Msg) tea.Cmd {
@@ -152,14 +181,12 @@ func (s *clientScreen) View(a *App) string {
 	if rc == nil {
 		b.WriteString(sWarn.Render(T("     Not fetched yet. Press f to authenticate with the server and fetch the config.",
 			"     尚未获取。按 f 连接服务端完成鉴权并获取配置。")))
+		b.WriteString(fetchErrView(a, s.id))
 		return b.String()
 	}
 	x := sDim.Render(T("disabled on the server (direct only)", "服务端未启用（只能直连）"))
 	if rc.Xray != nil {
-		x = fmt.Sprintf("%d/tcp  VLESS", rc.Xray.Port)
-		if rc.Xray.Security == "reality" {
-			x += " + REALITY  SNI=" + rc.Xray.SNI
-		}
+		x = receivedXrayDesc(rc.Xray)
 	}
 	b.WriteString(kvBlock([][2]string{
 		{T("VPN address", "本机 VPN 地址"), sAccent.Render(rc.Address)},
@@ -169,6 +196,15 @@ func (s *clientScreen) View(a *App) string {
 		{T("Server key", "服务端公钥"), rc.ServerPublicKey},
 		{T("Fetched at", "获取时间"), rc.FetchedAt.Format("2006-01-02 15:04:05")},
 	}))
+	b.WriteString(fetchErrView(a, s.id))
+	if !a.running(s.id) {
+		hint := T("Next: e to choose the connection mode and relay chain (relay nodes), then s to connect. Press f again whenever the server's Xray settings change.",
+			"下一步：按 e 选择连接方式和代理链（中转节点），再按 s 连接。服务端的 Xray 设置变化后，请再按 f 重新获取。")
+		b.WriteString("\n")
+		for _, l := range strings.Split(wrap(hint, a.w-4), "\n") {
+			b.WriteString("\n  " + sDim.Render(l))
+		}
+	}
 
 	if a.running(s.id) {
 		b.WriteString("\n\n  " + section(T("Connection", "连接状态")) + "\n")
@@ -194,6 +230,30 @@ func (s *clientScreen) View(a *App) string {
 		}
 	}
 	return b.String()
+}
+
+// receivedXrayDesc describes the Xray parameters a client received. Params
+// from servers before 0.4 have no protocol/transport (VLESS over raw TCP).
+func receivedXrayDesc(p *config.XrayParams) string {
+	proto, nw, sec := orStr(p.Protocol, "vless"), orStr(p.Network, "tcp"), orStr(p.Security, "none")
+	if proto == "vless" && nw == "tcp" && sec != "tls" && p.ConnectAddress == "" && p.ConnectPort == 0 {
+		x := fmt.Sprintf("%d/tcp  VLESS", p.Port)
+		if sec == "reality" {
+			x += " + REALITY  SNI=" + p.SNI
+		}
+		return x
+	}
+	x := fmt.Sprintf("%d/tcp  %s + %s + %s", p.Port, proto, nw, sec)
+	if p.SNI != "" {
+		x += "  SNI=" + p.SNI
+	}
+	if c := connectDesc(p.ConnectAddress, p.ConnectPort); c != "" {
+		x += "  " + T("connect to ", "连接 ") + c
+	}
+	if p.PinnedCertSHA256 != "" {
+		x += "  " + T("(pinned certificate)", "（固定证书）")
+	}
+	return x
 }
 
 // ---------------------------------------------------------------- client form
@@ -240,8 +300,8 @@ func clientForm(a *App, existing *config.Instance) *form {
 			"可选：服务端证书 SHA-256 指纹。留空则首次连接时自动信任并固定")).
 			placeholder(T("empty = trust on first connect", "留空 = 首次连接时信任")),
 		selectF("mode", T("Connection mode", "连接方式"), []option{{string(config.ModeDirect), T("Direct", "直连")}, {string(config.ModeXray), T("Xray tunnel", "Xray 代理")}}, string(cc.Mode),
-			T("Direct: WireGuard talks to the server's UDP port. Xray tunnel: WireGuard UDP is carried over an encrypted VLESS TCP tunnel (optionally via relay nodes), for networks where UDP is throttled (QoS) or unreliable",
-				"直连：WireGuard 直接连接服务端 UDP 端口；Xray 代理：WireGuard 的 UDP 经加密的 VLESS TCP 隧道（可经中转节点）传输，适合 UDP 被限速 (QoS) 或不稳定的网络")),
+			T("Direct: WireGuard talks to the server's UDP port. Xray tunnel: WireGuard UDP is carried over the server's encrypted Xray TCP tunnel (optionally via relay nodes), for networks where UDP is throttled (QoS) or unreliable",
+				"直连：WireGuard 直接连接服务端 UDP 端口；Xray 代理：WireGuard 的 UDP 经服务端提供的加密 Xray TCP 隧道（可经中转节点）传输，适合 UDP 被限速 (QoS) 或不稳定的网络")),
 		numF("local_port", T("Local port", "本地转发端口"), cc.LocalPort, T("UDP port of the local dokodemo-door on 127.0.0.1; the WireGuard endpoint points to it",
 			"dokodemo-door 在 127.0.0.1 上监听的 UDP 端口，WireGuard 的 Endpoint 将指向它")).when(isXray),
 		multiF("chain", T("Relay chain", "代理链"), nodeOptions(a), cc.Chain, T("up/down to move, space to toggle; selection order forms the chain: this host -> [1] -> [2] -> ... -> server. Config fetching also goes through this chain",

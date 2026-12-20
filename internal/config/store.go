@@ -221,6 +221,28 @@ func (s *Store) Node(id string) (*Node, bool) {
 	return clone(n), true
 }
 
+// Inbounds returns copies of all server inbound library entries.
+func (s *Store) Inbounds() []*InboundProfile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*InboundProfile, 0, len(s.data.Inbounds))
+	for _, p := range s.data.Inbounds {
+		out = append(out, clone(p))
+	}
+	return out
+}
+
+// Inbound returns a copy of one server inbound library entry.
+func (s *Store) Inbound(id string) (*InboundProfile, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.data.Inbound(id)
+	if p == nil {
+		return nil, false
+	}
+	return clone(p), true
+}
+
 // Settings returns the global settings.
 func (s *Store) Settings() Settings {
 	s.mu.Lock()

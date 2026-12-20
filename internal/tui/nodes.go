@@ -27,7 +27,7 @@ type nodesScreen struct {
 	latency map[string]string
 }
 
-func (s *nodesScreen) Title() string { return T("Xray Nodes", "Xray 节点库") }
+func (s *nodesScreen) Title() string { return T("Relay nodes", "中转节点") }
 
 func (s *nodesScreen) Help() string {
 	return keys("a", T("import links", "导入链接"), "u", T("subscription", "订阅"), "n", T("add manually", "手动添加"),
@@ -79,8 +79,8 @@ func (s *nodesScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 			if cur != nil {
 				n := cur
 				return a.Push(newTextViewer(func() string { return T("Share link: ", "分享链接：") + n.Name }, func() string {
-					return xray.ToLink(n) + "\n\n" + sDim.Render(T("(select and copy it; import it on another device with a in the node library)",
-						"（可直接选中复制；在其它设备的节点库中按 a 导入）"))
+					return xray.ToLink(n) + "\n\n" + sDim.Render(T("(select and copy it; import it on another device with a on the relay nodes page)",
+						"（可直接选中复制；在其它设备的中转节点页面按 a 导入）"))
 				}))
 			}
 		case "t":
@@ -169,12 +169,12 @@ func transportDesc(n *config.Node) string {
 func (s *nodesScreen) View(a *App) string {
 	s.refresh(a)
 	var b strings.Builder
-	b.WriteString("  " + section(fmt.Sprintf(T("Xray Nodes (%d)", "Xray 节点库 (%d)"), len(s.nodes))) + "\n")
-	b.WriteString(sDim.Render(T("  Nodes can be used as relay hops in a client's chain (e.g. a jump host or an acceleration node), or to keep other Xray server profiles.",
-		"  节点可作为客户端代理链中的中转跳点（如跳板机、加速节点），也可用于保存其它 Xray 服务器的连接信息。")) + "\n\n")
+	b.WriteString("  " + section(fmt.Sprintf(T("Relay nodes (%d)", "中转节点 (%d)"), len(s.nodes))) + "\n")
+	b.WriteString(sDim.Render(T("  Client side: relay hops for a client's Xray chain (e.g. a jump host or an acceleration node). Server inbounds have their own library.",
+		"  客户端用：客户端 Xray 代理链中的中转跳点（如跳板机、加速节点）。服务端入站另有独立的库。")) + "\n\n")
 	if len(s.nodes) == 0 {
-		b.WriteString(sDim.Render(T("     The library is empty. Press a to paste share links (vless/vmess/trojan/ss/socks), u to import a subscription, n to add one manually.",
-			"     节点库为空。按 a 粘贴分享链接导入（vless/vmess/trojan/ss/socks），按 u 导入订阅，按 n 手动添加。")))
+		b.WriteString(sDim.Render(T("     The list is empty. Press a to paste share links (vless/vmess/trojan/ss/socks), u to import a subscription, n to add one manually.",
+			"     列表为空。按 a 粘贴分享链接导入（vless/vmess/trojan/ss/socks），按 u 导入订阅，按 n 手动添加。")))
 		return b.String()
 	}
 	b.WriteString(sDim.Render("     "+cell(T("Name", "名称"), 24)+"  "+cell(T("Protocol", "协议"), 11)+"  "+cell(T("Address", "地址"), 30)+"  "+
@@ -283,8 +283,8 @@ func reportImport(a *App, added int, errs []string) {
 
 func subscriptionForm() *form {
 	f := &form{title: T("Import subscription", "导入订阅"),
-		note: T("Downloads nodes in v2rayN format (a base64 list of share links) from a subscription URL and adds them to the library.",
-			"从订阅地址下载 v2rayN 格式（base64 分享链接列表）的节点并加入节点库。")}
+		note: T("Downloads nodes in v2rayN format (a base64 list of share links) from a subscription URL and adds them as relay nodes.",
+			"从订阅地址下载 v2rayN 格式（base64 分享链接列表）的节点并加入中转节点。")}
 	f.fields = []*field{
 		textF("url", T("Subscription URL", "订阅地址"), "", T("A URL starting with http:// or https://", "以 http:// 或 https:// 开头的订阅链接")).placeholder("https://..."),
 	}

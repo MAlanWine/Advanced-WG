@@ -1,20 +1,27 @@
 // Package netfile reads and writes the declarative network.yaml used by
 // `apply` and `export`.
 //
-// The file has four top-level sections: settings, servers, clients and nodes
-// (see ctl.Network for every field and examples/network.yaml for a commented
-// example). The semantics, implemented by core.Engine.Apply, are:
+// The file has five top-level sections: settings, servers, clients, nodes
+// (relay nodes) and inbounds (the server inbound library; see ctl.Network
+// for every field and examples/network.yaml for a commented example). The
+// semantics, implemented by core.Engine.Apply, are:
 //
-//   - Servers, clients and nodes are matched with existing entries by name
-//     (case-insensitive). An entry that does not exist yet is created.
+//   - Servers, clients, nodes and inbounds are matched with existing entries
+//     by name (case-insensitive). An entry that does not exist yet is created.
 //   - A field that is absent from the file is left unchanged (or takes its
 //     default when the entry is created). Applying the same file twice
 //     therefore changes nothing the second time.
-//   - With --prune, instances and nodes that are not in the file are deleted
-//     (running instances are stopped first).
+//   - With --prune, instances, nodes and inbounds that are not in the file
+//     are deleted (running instances are stopped first; servers keep their
+//     copies of deleted inbounds).
 //   - All changes are applied in one transaction: if any entry is invalid,
-//     nothing is changed. The order is settings, nodes, servers, clients, so
-//     a client's chain can name nodes defined in the same file.
+//     nothing is changed. The order is settings, nodes, inbounds, servers,
+//     clients, so a client's chain can name nodes and a server can copy an
+//     inbound defined in the same file.
+//   - A server's xray.inbound names a library entry to copy ("auto" = the
+//     automatic REALITY inbound); xray.inbound_copy holds the copied
+//     parameters inline (export writes this form, so a copy survives
+//     export/apply unchanged). At most one of the two may be given.
 //   - A client's join URL (advwg://...) fills server, api_port, token and
 //     fingerprint; fields given explicitly win over the join URL.
 //   - A node is either a share link (link:, the entry name overrides the
@@ -22,7 +29,8 @@
 //     override the link's values.
 //   - Secrets (tokens, private keys, the TLS certificate and key, the REALITY
 //     private key and short ID, the Xray UUID, server peers, node UUID and
-//     password) are only written by `export --include-secrets`. When they are
+//     password, inbound UUID, password/key, REALITY private key and short ID)
+//     are only written by `export --include-secrets`. When they are
 //     present they are applied, and the public values (WireGuard public key,
 //     certificate fingerprint, REALITY public key) are derived from them.
 //   - A client's token can also be read from a file (token_file, relative to

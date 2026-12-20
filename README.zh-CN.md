@@ -24,7 +24,8 @@
 
 - **服务端实例**：服务端口（HTTPS，鉴权 + 配置下发）、WireGuard 端口、Xray（VLESS + REALITY）端口；自动分配地址、为每个客户端生成预共享密钥、新增客户端时热更新 peer 而不重启接口。
 - **客户端实例**：用接入串即可加入；可选择**直连**或 **Xray 传输**，并可经由中转节点组成的代理链。
-- **Xray 节点库**：导入分享链接（vless / vmess / trojan / ss / socks / http）或订阅、手动添加、测延迟、导出分享链接。
+- **中转节点库**（客户端）：导入分享链接（vless / vmess / trojan / ss / socks / http）或订阅、手动添加、测延迟、导出分享链接。
+- **服务端入站库**（服务端）：除默认的自动 VLESS + REALITY 入站外，服务端还可以复制入站配置：使用自己证书的 VLESS / Trojan over TLS、放在 CDN 后面的 WebSocket / HTTPUpgrade / XHTTP（客户端使用独立的连接地址）、基于 XHTTP 或 gRPC 的 VLESS + REALITY、Shadowsocks 2022、VMess；WireGuard 的 UDP 始终经 TCP 传输。见[教程 D](docs/USAGE.zh-CN.md#6-教程-d---服务端入站库)。
 - **系统服务**：`advanced-wg install` 注册 systemd / launchd / Windows 服务；即使没有用户登录，实例也会持续运行。
 - **面向自动化的命令行**：TUI 中的每个操作都有对应的非交互命令，支持 `--json` 输出并有明确的退出码；还可以幂等地应用声明式的 `network.yaml`。
 - **热更新**：中转链、peer、直连/Xray 切换无需重启实例即可生效，并带有偏差检测，必要时自动退回到重启。
@@ -114,19 +115,20 @@ Windows 上在已提升权限的终端中执行同样的命令，去掉 `sudo` �
 
 详细教程见 **[docs/USAGE.zh-CN.md](docs/USAGE.zh-CN.md)**（[English](docs/USAGE.md)）：
 
-1. [基本概念](docs/USAGE.zh-CN.md#1-基本概念)——服务、实例、节点库、服务/嵌入/离线模式、数据目录、权限、语言
+1. [基本概念](docs/USAGE.zh-CN.md#1-基本概念)——服务、实例、中转节点与服务端入站、服务/嵌入/离线模式、数据目录、权限、语言
 2. [安装](docs/USAGE.zh-CN.md#2-安装)——各平台的依赖和服务安装、升级、迁移、卸载
 3. [教程 A](docs/USAGE.zh-CN.md#3-教程-a---两台机器直连-wireguard)——两台机器直连 WireGuard
 4. [教程 B](docs/USAGE.zh-CN.md#4-教程-b---使用-reality-的-xray-传输)——使用 REALITY 的 Xray 传输
 5. [教程 C](docs/USAGE.zh-CN.md#5-教程-c---经由节点的中转链)——经由节点的中转链
-6. [教程 D](docs/USAGE.zh-CN.md#6-教程-d---用-apply-和-export-做声明式配置)——用 apply 和 export 做声明式配置
-7. [使用终端界面](docs/USAGE.zh-CN.md#7-使用终端界面)——各界面与快捷键
-8. [日常运维](docs/USAGE.zh-CN.md#8-日常运维)——日志、状态与同步字段、自动启动、重启与崩溃、文件位置
-9. [命令行参考](docs/USAGE.zh-CN.md#9-命令行参考)——全部命令和参数、环境变量、退出码、JSON 输出
-10. [network.yaml 参考](docs/USAGE.zh-CN.md#10-networkyaml-参考)
-11. [内部机制](docs/USAGE.zh-CN.md#11-内部机制)——热更新、进程守护、安全设计
-12. [故障排查](docs/USAGE.zh-CN.md#12-故障排查)
-13. [新安装的验证清单](docs/USAGE.zh-CN.md#13-新安装的验证清单)——供管理员使用
+6. [教程 D](docs/USAGE.zh-CN.md#6-教程-d---服务端入站库)——服务端入站库：其它协议、TLS 证书、CDN
+7. [教程 E](docs/USAGE.zh-CN.md#7-教程-e---用-apply-和-export-做声明式配置)——用 apply 和 export 做声明式配置
+8. [使用终端界面](docs/USAGE.zh-CN.md#8-使用终端界面)——各界面与快捷键
+9. [日常运维](docs/USAGE.zh-CN.md#9-日常运维)——日志、状态与同步字段、自动启动、重启与崩溃、文件位置
+10. [命令行参考](docs/USAGE.zh-CN.md#10-命令行参考)——全部命令和参数、环境变量、退出码、JSON 输出
+11. [network.yaml 参考](docs/USAGE.zh-CN.md#11-networkyaml-参考)
+12. [内部机制](docs/USAGE.zh-CN.md#12-内部机制)——热更新、进程守护、安全设计
+13. [故障排查](docs/USAGE.zh-CN.md#13-故障排查)
+14. [新安装的验证清单](docs/USAGE.zh-CN.md#14-新安装的验证清单)——供管理员使用
 
 `advanced-wg help [命令]` 可查看内置帮助。带注释的 `network.yaml` 示例见 [examples/network.yaml](examples/network.yaml)。
 
@@ -154,7 +156,7 @@ Windows 上在已提升权限的终端中执行同样的命令，去掉 `sudo` �
 
 已有自动化测试覆盖：`state.json` 的跨进程文件锁；接入串的解析与生成；退出码；`apply` / `export` 的往返一致性；控制 API 与命令行的端到端测试（使用模拟的 WireGuard 后端），包括权限不足的情况；Linux、macOS、Windows 三个平台的 `install --dry-run` 快照；使用真实 xray 的热更新（有流量时切换中转链、失败后的回退、进程被杀后重启、偏差修复）。
 
-**尚未在真实系统上验证：** 真实的服务安装和真实的 WireGuard 接口（需要管理员权限）；wgctrl 对真实接口的操作；macOS 和 Linux 整体（目前只做过交叉编译）。如何测试新安装，见[验证清单](docs/USAGE.zh-CN.md#13-新安装的验证清单)。
+**尚未在真实系统上验证：** 真实的服务安装和真实的 WireGuard 接口（需要管理员权限）；wgctrl 对真实接口的操作；macOS 和 Linux 整体（目前只做过交叉编译）。如何测试新安装，见[验证清单](docs/USAGE.zh-CN.md#14-新安装的验证清单)。
 
 ## 构建与测试
 

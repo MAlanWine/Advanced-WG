@@ -104,7 +104,7 @@ func TestExitCodeMapping(t *testing.T) {
 		t.Error("nil -> 0 and unclassified -> 1 expected")
 	}
 	// the help lists every exit code
-	r := &runner{t: t}
+	r := &runner{t: t, base: []string{"--data", t.TempDir()}} // never read the system data directory (its saved language)
 	res := r.want(0, "--help")
 	for _, s := range []string{"Exit codes", "6  service not running", "7  permission denied", "8  conflict"} {
 		if !strings.Contains(res.out, s) {
@@ -164,7 +164,7 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestHelpAndVersion(t *testing.T) {
-	r := &runner{t: t}
+	r := &runner{t: t, base: []string{"--data", t.TempDir()}} // never read the system data directory (its saved language)
 	for _, args := range [][]string{{"help"}, {"-h"}, {"server", "--help"}, {"server", "create", "--help"},
 		{"client", "-h"}, {"node", "help"}, {"instance", "--help"}, {"logs", "--help"}, {"help", "apply"},
 		{"service", "--help"}, {"install", "-h"}} {
@@ -196,7 +196,7 @@ func TestHelpAndVersion(t *testing.T) {
 }
 
 func TestDaemonAlias(t *testing.T) {
-	r := &runner{t: t}
+	r := &runner{t: t, base: []string{"--data", t.TempDir()}} // never read the system data directory (its saved language)
 	res := r.want(2, "daemon", "--no-such-flag")
 	if !strings.Contains(res.err, "deprecated") {
 		t.Errorf("daemon should warn: %q", res.err)

@@ -313,6 +313,35 @@ func (c *Client) DeleteNode(ctx context.Context, ref string) error {
 	return c.call(ctx, "DELETE", "/v1/nodes/"+esc(ref), nil, nil)
 }
 
+// Inbounds implements ctl.Controller.
+func (c *Client) Inbounds(ctx context.Context) ([]*config.InboundProfile, error) {
+	var v []*config.InboundProfile
+	return v, c.call(ctx, "GET", "/v1/inbounds", nil, &v)
+}
+
+// Inbound implements ctl.Controller.
+func (c *Client) Inbound(ctx context.Context, ref string) (*config.InboundProfile, error) {
+	var v config.InboundProfile
+	if err := c.call(ctx, "GET", "/v1/inbounds/"+esc(ref), nil, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// SaveInbound implements ctl.Controller.
+func (c *Client) SaveInbound(ctx context.Context, p *config.InboundProfile) (*ctl.InboundResult, error) {
+	var v ctl.InboundResult
+	if err := c.call(ctx, "PUT", "/v1/inbounds", p, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// DeleteInbound implements ctl.Controller.
+func (c *Client) DeleteInbound(ctx context.Context, ref string) error {
+	return c.call(ctx, "DELETE", "/v1/inbounds/"+esc(ref), nil, nil)
+}
+
 // Settings implements ctl.Controller.
 func (c *Client) Settings(ctx context.Context) (*config.Settings, error) {
 	var v config.Settings

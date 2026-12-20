@@ -376,6 +376,29 @@ func findNode(d *config.Data, ref string) (*config.Node, error) {
 	return nil, ctl.Errorf(ctl.CodeUsage, T("name %q matches %d nodes; use the ID instead", "名称「%s」匹配到 %d 个节点，请改用 ID"), ref, len(m))
 }
 
+// findInbound resolves a server inbound library entry name or ID inside data.
+func findInbound(d *config.Data, ref string) (*config.InboundProfile, error) {
+	ref = strings.TrimSpace(ref)
+	for _, p := range d.Inbounds {
+		if p.ID == ref {
+			return p, nil
+		}
+	}
+	var m []*config.InboundProfile
+	for _, p := range d.Inbounds {
+		if strings.EqualFold(p.Name, ref) {
+			m = append(m, p)
+		}
+	}
+	switch len(m) {
+	case 0:
+		return nil, notFound(T("server inbound", "服务端入站"), ref)
+	case 1:
+		return m[0], nil
+	}
+	return nil, ctl.Errorf(ctl.CodeUsage, T("name %q matches %d server inbounds; use the ID instead", "名称「%s」匹配到 %d 个服务端入站，请改用 ID"), ref, len(m))
+}
+
 func (e *Engine) resolve(ref string) (*config.Instance, error) {
 	return findInstance(e.Store.Snapshot(), ref)
 }

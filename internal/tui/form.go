@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -194,7 +195,9 @@ func (f *form) choice(key string) string {
 
 func (f *form) flag(key string) bool { return f.get(key).on }
 
-func (f *form) list(key string) []string { return append([]string(nil), f.get(key).picked...) }
+// list is a multi-select's picked values. It is never nil: an empty result
+// means "nothing picked" (clear), which callers send as an empty list.
+func (f *form) list(key string) []string { return append([]string{}, f.get(key).picked...) }
 
 func (f *form) port(key string) (int, error) {
 	fl := f.get(key)
@@ -331,7 +334,12 @@ func (fl *field) render(focused bool, width int) string {
 				parts = append(parts, sDim.Render(o.Label))
 			}
 		}
-		return strings.Join(parts, "  ")
+		line := strings.Join(parts, "  ")
+		if lipgloss.Width(line) > width {
+			// too many choices for one line: show the current one and its position
+			return sSel.Render("< "+fl.opts[fl.sel].Label+" >") + sDim.Render(fmt.Sprintf("  (%d/%d)", fl.sel+1, len(fl.opts)))
+		}
+		return line
 	case fToggle:
 		if fl.on {
 			return sOK.Render("[x] " + T("Yes", "是"))
@@ -339,8 +347,8 @@ func (fl *field) render(focused bool, width int) string {
 		return sDim.Render("[ ] " + T("No", "否"))
 	case fMulti:
 		if len(fl.opts) == 0 {
-			return sDim.Render(T("(node library is empty: add relay nodes under \"Xray Nodes\" on the main screen first)",
-				"（节点库为空：请先在主界面进入「Xray 节点库」添加节点）"))
+			return sDim.Render(T("(no relay nodes yet: add them under \"Relay nodes\" on the main screen first)",
+				"（还没有中转节点：请先在主界面进入「中转节点」添加）"))
 		}
 		if !focused {
 			if len(fl.picked) == 0 {
