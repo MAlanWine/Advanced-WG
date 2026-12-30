@@ -109,7 +109,7 @@ func TestFetchThroughDeadChainRealXray(t *testing.T) {
 		if viaIPC {
 			c = serveCtl(t, env.e)
 		}
-		_, err := c.FetchClientConfig(context.Background(), in.ID)
+		_, err := c.FetchClientConfig(context.Background(), in.ID, ctl.FetchOptions{})
 		if err == nil {
 			t.Fatal("fetch through a dead relay chain succeeded")
 		}

@@ -64,7 +64,7 @@ type Server struct {
 	c   ctl.Controller
 	srv *http.Server
 	// privileged checks callers of routes that run programs as root/SYSTEM
-	// (upgrade); default RequirePrivileged.
+	// (upgrade) or choose them (settings, apply); default RequirePrivileged.
 	privileged func(*http.Request) error
 }
 
@@ -95,6 +95,12 @@ func NewServer(c ctl.Controller) *Server {
 		})
 	}
 	ref := func(r *http.Request) string { return r.PathValue("ref") }
+	// callerCtx is for routes that anyone allowed to connect may use, but
+	// that can also set the paths of programs the service runs: the engine
+	// refuses to change those for a caller who is not privileged.
+	callerCtx := func(r *http.Request) context.Context {
+		return ctl.WithRestriction(r.Context(), s.privileged(r))
+	}
 
 	h("GET /v1/info", func(r *http.Request) (any, error) { return c.Info(r.Context()) })
 	h("GET /v1/instances", func(r *http.Request) (any, error) {
@@ -146,7 +152,11 @@ func NewServer(c ctl.Controller) *Server {
 		case "wait":
 			return c.WaitSynced(ctx, ref(r))
 		case "fetch":
-			return c.FetchClientConfig(ctx, ref(r))
+			var o ctl.FetchOptions
+			if err := decode(r, &o); err != nil {
+				return nil, err
+			}
+			return c.FetchClientConfig(ctx, ref(r), o)
 		case "token":
 			tok, err := c.RegenerateToken(ctx, ref(r))
 			return map[string]string{"token": tok}, err
@@ -288,7 +298,7 @@ func NewServer(c ctl.Controller) *Server {
 		if err := decode(r, &o); err != nil {
 			return nil, err
 		}
-		return c.UpdateSettings(r.Context(), o)
+		return c.UpdateSettings(callerCtx(r), o)
 	})
 	h("POST /v1/apply", func(r *http.Request) (any, error) {
 		var b applyBody
@@ -298,7 +308,7 @@ func NewServer(c ctl.Controller) *Server {
 		if b.Network == nil {
 			b.Network = &ctl.Network{}
 		}
-		return c.Apply(r.Context(), b.Network, b.Options)
+		return c.Apply(callerCtx(r), b.Network, b.Options)
 	})
 	h("GET /v1/export", func(r *http.Request) (any, error) {
 		return c.Export(r.Context(), r.URL.Query().Get("secrets") == "1")

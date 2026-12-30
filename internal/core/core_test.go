@@ -8,6 +8,7 @@ import (
 
 	"advancedwg/internal/api"
 	"advancedwg/internal/config"
+	"advancedwg/internal/ctl"
 	"advancedwg/internal/wg"
 )
 
@@ -130,7 +131,7 @@ func TestFetchClientConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	res, err := eng.FetchClientConfig(context.Background(), cli.ID)
+	res, err := eng.FetchClientConfig(context.Background(), cli.ID, ctl.FetchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

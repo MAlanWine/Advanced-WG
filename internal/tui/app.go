@@ -28,6 +28,9 @@ import (
 type Options struct {
 	DataDir  string // data directory for embedded mode (empty = config.DefaultDir())
 	Endpoint string // control endpoint of the service (empty = ipc.DefaultEndpoint())
+	// LangFixed keeps the language that is active at the start (--lang)
+	// instead of the saved one, until the user picks another in the TUI.
+	LangFixed bool
 }
 
 // screen is one page on the navigation stack. Title/Help/View are evaluated on
@@ -151,6 +154,9 @@ func (a *App) dataDir() string {
 // adoptLanguageFromDisk applies the saved language before any connection
 // (best effort: reads state.json without creating anything).
 func (a *App) adoptLanguageFromDisk() {
+	if a.opts.LangFixed {
+		return
+	}
 	b, err := os.ReadFile(filepath.Join(a.dataDir(), "state.json"))
 	if err != nil {
 		return
@@ -167,7 +173,7 @@ func (a *App) adoptLanguageFromDisk() {
 
 // adoptLanguage applies the controller's saved language.
 func (a *App) adoptLanguage() {
-	if l := a.snap.settings.Language; l != "" {
+	if l := a.snap.settings.Language; l != "" && !a.opts.LangFixed {
 		i18n.SetLang(l)
 	}
 }
@@ -476,6 +482,7 @@ func (a *App) SetLanguage(lang string) error {
 		return err
 	}
 	i18n.SetLang(lang)
+	a.opts.LangFixed = false // picked here: saved and active are the same again
 	return nil
 }
 

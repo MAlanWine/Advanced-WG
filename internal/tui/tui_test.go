@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -206,6 +207,7 @@ func serveIPC(t *testing.T, c ctl.Controller) (*ipc.Client, string) {
 		t.Fatal(err)
 	}
 	srv := ipc.NewServer(c)
+	srv.SetPrivilegedCheck(func(*http.Request) error { return nil }) // the same with and without administrator rights
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

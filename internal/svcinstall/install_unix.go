@@ -88,6 +88,9 @@ func installPlatform(p *Plan, o Options, src string, out io.Writer) error {
 	if err := importState(o.ImportFrom, p.DataDir, out); err != nil {
 		return err
 	}
+	if err := saveLang(p.DataDir, p.Lang); err != nil {
+		return err
+	}
 	for _, f := range p.Files {
 		if err := writeFileAtomic(f.Path, []byte(f.Content), fs.FileMode(f.Mode)); err != nil {
 			return err

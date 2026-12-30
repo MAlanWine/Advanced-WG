@@ -134,7 +134,7 @@ func (m *Manager) SetPeerEndpoint(iface, pubKey, endpoint string) error {
 			return err
 		}
 		if !hasPeer(dev, key) {
-			return fmt.Errorf(i18n.T("peer %s is not configured on %s", "接口 %s 上没有 peer %s"), shortKey(pubKey), iface)
+			return fmt.Errorf(i18n.T("peer %s is not configured on %s", "peer %s 未配置在接口 %s 上"), shortKey(pubKey), iface)
 		}
 		addr, err := resolveUDP(endpoint)
 		if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,8 +34,16 @@ func testEndpoint(t *testing.T) string {
 	return filepath.Join(dir, "c.sock")
 }
 
-// startService runs an in-process service (fake WireGuard) on a fresh endpoint.
+// startService runs an in-process service (fake WireGuard) on a fresh
+// endpoint. Every caller counts as privileged, so the tests behave the same
+// with and without administrator rights.
 func startService(t *testing.T, sddl string) (string, *core.Engine) {
+	t.Helper()
+	return startServiceAs(t, sddl, func(*http.Request) error { return nil })
+}
+
+// startServiceAs is startService with a caller check (nil = the real one).
+func startServiceAs(t *testing.T, sddl string, check func(*http.Request) error) (string, *core.Engine) {
 	t.Helper()
 	st, err := config.Open(t.TempDir())
 	if err != nil {
@@ -52,6 +61,7 @@ func startService(t *testing.T, sddl string) (string, *core.Engine) {
 		t.Fatal(err)
 	}
 	srv := ipc.NewServer(eng)
+	srv.SetPrivilegedCheck(check)
 	go srv.Serve(l)
 	t.Cleanup(func() {
 		srv.Close()

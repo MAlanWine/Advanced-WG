@@ -46,11 +46,10 @@ Advanced-WG is one binary with three roles:
         advanced-wg service        started by systemd / launchd / Windows SCM
           |         |          |
      state.json   WireGuard    xray child processes
-     (only        interfaces
-      writer)
+                  interfaces
 ```
 
-- **`advanced-wg service` is the only process that runs instances and the only writer of `state.json`.** It is started by the service manager (systemd, launchd or the Windows Service Control Manager) after `advanced-wg install`.
+- **While the service runs, it is the only process that runs instances, and every change goes through it.** (Without it, the TUI can run instances itself and commands edit `state.json` directly: see [Modes](#modes-service-embedded-offline).) It is started by the service manager (systemd, launchd or the Windows Service Control Manager) after `advanced-wg install`.
 - The **TUI** (`advanced-wg` without arguments) and the **command line** are clients of the service over a local control API: HTTP + JSON with `/v1` paths on a Unix socket or a Windows named pipe. In the source, the interface is `ctl.Controller` (`internal/ctl/ctl.go`); `core.Engine` implements it locally and `ipc.Client` remotely, so both front ends use the same operations.
 - **Quitting the TUI in service mode stops nothing.** Instances keep running in the service.
 
@@ -101,7 +100,7 @@ It contains `state.json` (all configuration, including private keys), `state.loc
 ### Control endpoint and permissions
 
 - By default only **root** (Linux/macOS) or **Administrators and SYSTEM** (Windows) can connect to the control endpoint. The Windows pipe uses the security descriptor `D:P(A;;GA;;;SY)(A;;GA;;;BA)`, so on Windows the TUI and command line must run in an elevated terminal ("Run as administrator").
-- On Linux/macOS, `advanced-wg install --group NAME` creates the socket with mode 0660 and owner `root:NAME`, so members of that group can use the TUI and command line without sudo (log in again after joining the group).
+- On Linux/macOS, `advanced-wg install --group NAME` creates the socket with mode 0660 and owner `root:NAME`, so members of that group can use the TUI and command line without sudo (log in again after joining the group). Treat the group as administrators of the VPN: its members can read every key and token. They cannot upgrade the service or change the paths of the programs it runs (`xray_path`, `wg_quick_path`, `wg_path`): that needs root.
 - A client without access gets exit code 7 (permission denied); the TUI explains how to fix it.
 - `--socket ENDPOINT` (or `ADVANCED_WG_SOCKET`) connects to a different endpoint.
 
@@ -109,9 +108,9 @@ It contains `state.json` (all configuration, including private keys), `state.loc
 
 The UI, the command line and the service logs are available in English (default) and Simplified Chinese.
 
-- Per command: `--lang en|zh` or `ADVANCED_WG_LANG`.
+- Per command: `--lang en|zh` or `ADVANCED_WG_LANG`. For the TUI it holds until you pick a language there.
 - Saved setting: `settings set --lang zh`, or press `L` in the TUI. The service follows the saved setting, so changing it also changes the language of the service's logs.
-- `install --lang zh` sets the language the service starts with.
+- `install --lang zh` stores `zh` as the saved setting. (Earlier builds wrote `--lang` into the service command line instead, where it overrides the saved setting at every start; run `install` again to remove it.)
 
 ---
 
@@ -281,7 +280,7 @@ advanced-wg service [--group NAME]        # run the service in the foreground (w
 ```
 
 - `--dry-run` prints everything install would write and run, without changing anything; `--os` previews another platform.
-- `--data DIR` uses another data directory; `--lang` sets the language the service starts with; `--no-start` registers the service without starting it.
+- `--data DIR` uses another data directory; `--lang` stores the language as the saved setting; `--no-start` registers the service without starting it.
 - `--group NAME` (Linux/macOS only) grants a group access to the control socket.
 - `daemon` is a deprecated alias of `service`.
 
@@ -465,7 +464,7 @@ Switching between direct and Xray is a hot update: only xray is started or stopp
 
 ### MTU
 
-A client of a server that offers Xray always uses **MTU 1280**, in direct mode as well. This lets a client switch between direct and Xray without rebuilding its WireGuard interface. (The server's own `--mtu`, default 1420, applies to the server interface.)
+A client of a server that offers Xray uses an MTU of **at most 1280**, in direct mode as well (a lower server MTU is kept). This lets a client switch between direct and Xray without rebuilding its WireGuard interface. (The server's own `--mtu`, default 1420, applies to the server interface.)
 
 ### Xray without a security layer
 
@@ -654,6 +653,29 @@ sudo advanced-wg client fetch c1     # TUI: f on the client page
 
 `server set` prints a note when this is needed and the server has clients (in JSON: `warnings`); the TUI shows it on the server page. The client's relay chain is kept.
 
+### Confirming changes from the server
+
+When a client fetches again, the new config is compared with the saved one:
+
+- **Invalid values are refused**, without a way to accept them: line breaks (which could smuggle a command such as `PostUp` into the `wg-quick` file), malformed keys, addresses outside the subnet, ports out of range. Nothing is changed.
+- **Significant changes need your confirmation**: the server's public key, the addresses, the subnet, the ports, the preshared key and every Xray parameter. Until you confirm, nothing is saved and a running client keeps its current config.
+- Only the MTU or keepalive changed: applied without asking.
+
+In the TUI, `f` opens a page that names what changed: `v` shows the diff, `y` applies it and reconnects, `n` keeps the current config. On the command line:
+
+```
+$ sudo advanced-wg client fetch c1
+warning: the server sent a config for c1 with significant changes: server's WireGuard port
+note: if you did not expect this, check the server first: it may have been replaced or compromised
+Apply the new config and reconnect? [y = yes / v = view the changes / N = no] v
+
+@@ wg_port  (server's WireGuard port)
+- 51820
++ 51999
+```
+
+In a script (no terminal, or `--json`) the changes are printed and the exit code is **8**; `client fetch NAME --yes` applies them. If the config changes once more between the review and the confirmation, it is not applied and has to be reviewed again. Keys and passwords are never shown, only that they changed. The first fetch has nothing to compare with: use a join URL with `fp=` so that you know it is your server.
+
 **Clients older than 0.4** only understand VLESS over raw TCP. Upgrade them before switching their server to a library inbound with another protocol or transport; servers on the automatic inbound keep working with old clients.
 
 ### TLS certificates
@@ -829,8 +851,9 @@ In embedded mode, quitting with running instances asks for confirmation first. T
 |---|---|
 | Start (service not running) | `up/down` select, `enter` run, `s` start installed service, `i` install, `e` embedded mode, `r` retry, `q` quit |
 | Home | `up/down` (or `k/j`) select, `enter` open, `n` new server, `c` new client, `s` start/stop, `d` delete, `x` relay nodes, `i` server inbounds, `L` language, `q` quit; the entries Service and Settings open with `enter` |
-| Server | `s` start/stop, `e` edit, `i` join info, `t` new token, `up/down` select client, `x` remove client, `l` log, `esc` back |
+| Server | `s` start/stop, `e` edit, `i` join info, `t` new token, `f` check forwarding (Linux), `up/down` select client, `x` remove client, `l` log, `esc` back |
 | Client | `s` connect/disconnect, `f` fetch config, `m` direct/Xray, `e` edit, `l` log, `esc` back |
+| Review changes (after `f`) | `v` view the changes, `y` apply and reconnect, `n`/`esc` keep the current config |
 | Relay nodes | `a` import links, `u` subscription, `n` add, `enter`/`e` edit, `v` share link, `t` latency, `d` delete, `esc` back |
 | Server inbounds | `n` add, `enter`/`e` edit, `v` details, `d` delete, `esc` back |
 | Service | `i` install, `s` start, `t` stop, `r` restart, `esc` back |
@@ -904,7 +927,7 @@ The same flag is set with `--autostart[=false]` on `server|client create|set`, o
 ### Service restarts and crashes
 
 - At service start, leftover WireGuard interfaces of instances that are not running are brought down; then the instances marked auto-start are started. The only exception is the restart during `advanced-wg upgrade`: then the new service takes the interfaces over instead (see [Upgrading](#10-upgrading)).
-- xray child processes die with the service: on Windows they are in a Job object with `KILL_ON_JOB_CLOSE`, on Linux they get `Pdeathsig` = SIGKILL. On macOS (and on every OS as a second line of defense) PID files in `<data dir>/run` are used to kill leftover processes after a crash; a process is only killed after its executable, command line and start time have been verified.
+- xray child processes die with the service: on Windows they are in a Job object with `KILL_ON_JOB_CLOSE`, on Linux they get `Pdeathsig` = SIGKILL. On macOS (and on every OS as a second line of defense) PID files in `<data dir>/run` are used to kill leftover processes after a crash; a process is only killed after its executable, start time and (except on Windows) command line have been verified.
 - A crashed xray process is restarted automatically.
 - The service manager restarts a crashed service: systemd `Restart=on-failure`, launchd `KeepAlive`, Windows recovery actions (5 s / 10 s / 30 s).
 
@@ -1118,7 +1141,7 @@ Alternative: `sudo ./advanced-wg-new install` also copies the new binary to the 
 - **Binary directory writable by other users** (for example a Homebrew-owned `/usr/local/bin` on Intel Macs): `upgrade` refuses with exit code 7, also in offline mode; replace the binary by hand.
 - **A changed WireGuard configuration means a rebuild.** The takeover compares a hash of the rendered WireGuard configuration of each interface. If a new version renders it differently, or the saved configuration differs from what the interface runs, that instance is rebuilt (the instance log says `the configuration of awg0 changed (or was not recorded); rebuilding the interface`).
 - **An instance whose last change had failed to apply** (`instance status` shows an error, not in sync) is stopped completely by the old service and started again the normal way by the new one (interface rebuilt). If it does not come back in sync, that is only a warning, not a reason to roll back.
-- **One upgrade at a time.** A new request is refused (exit code 8) while an earlier upgrade has not finished. A marker left by a helper that ended or crashed is removed at the next service start once it is older than 2 minutes, and blocks new upgrades for at most 10 minutes.
+- **One upgrade at a time.** A new request is refused (exit code 8) while an earlier upgrade has not finished. A marker left by a helper that ended or crashed is removed at the next service start once it is older than 2 minutes (10 minutes if a new service had already taken over), and blocks new upgrades for at most 10 minutes.
 - **Verification.** The upgrade is covered by automated tests (fake WireGuard backend, real xray), but the service-manager steps (systemd-run and systemctl, launchctl, the Service Control Manager), the caller checks on Linux/macOS, real WireGuard interfaces and the real interruption including process start have not yet been verified on real machines. Please report results ([verification checklist](#15-verifying-a-new-installation)).
 
 ---
@@ -1128,11 +1151,12 @@ Alternative: `sudo ./advanced-wg-new install` also copies the new binary to the 
 ```
 advanced-wg [global flags]                      open the TUI
 advanced-wg [global flags] <command> [args]     run a command (never prompts; except
-                                                upgrade on a terminal without --yes)
+                                                upgrade and client fetch on a terminal
+                                                without --yes)
 advanced-wg help [command]  |  advanced-wg <command> --help
 ```
 
-Commands never ask questions, so they are safe in scripts (the one exception: `upgrade` on a terminal without `--yes` shows its plan and asks before it starts). Destructive operations need `--yes`. Instances, nodes and server inbounds can be given **by name or by ID**; if a name matches more than one entry, use the ID (shown by `instance list` / `node list` / `inbound list`). `--if-not-exists` on `server|client create` makes scripts re-runnable: if the entry exists, it is printed and the exit code is 0.
+Commands never ask questions, so they are safe in scripts (two exceptions, both only on a terminal and without `--yes`: `upgrade` shows its plan and asks before it starts, and `client fetch` asks when the server sent [significant changes](#confirming-changes-from-the-server)). Destructive operations need `--yes`. Instances, nodes and server inbounds can be given **by name or by ID**; if a name matches more than one entry, use the ID (shown by `instance list` / `node list` / `inbound list`). `--if-not-exists` on `server|client create` makes scripts re-runnable: if the entry exists, it is printed and the exit code is 0.
 
 ### Global flags and environment
 
@@ -1186,7 +1210,7 @@ advanced-wg client create --name NAME (--join URL | --server HOST [--api-port P]
       [--mode direct|xray] [--local-port P] [--chain n1,n2] [--autostart]
       [--fetch] [--if-not-exists] [--json]
 advanced-wg client set NAME [options] [--no-wait] [--json]
-advanced-wg client fetch NAME [--no-wait] [--json]
+advanced-wg client fetch NAME [--yes] [--no-wait] [--json]
 advanced-wg client show NAME [--json]
 ```
 
@@ -1204,6 +1228,7 @@ advanced-wg client show NAME [--json]
 | `--iface NAME` | WireGuard interface (`""` = the first free `awgN`) |
 | `--autostart[=false]` | start with the service |
 | `--fetch` | (`create`) fetch the config from the server right away |
+| `--yes` | (`fetch`) apply [significant changes](#confirming-changes-from-the-server) without asking |
 | `--if-not-exists` | (`create`) if the client exists, print it and exit 0 |
 
 **Join URLs and token sources.** `advanced-wg server join-url NAME --host ADDRESS` prints `advwg://<token>@<host>:<port>?fp=<sha256>` (port = the server's service port unless `--port` is given); `client create --join URL` uses it. The URL contains the access token, so pass it on like a password. Token sources for `client create`, in order of preference: `--join`, `--token-file FILE` (or `-` for standard input), the `ADVANCED_WG_TOKEN` environment variable; `--token` works but exposes the token in the process list.
@@ -1285,7 +1310,7 @@ advanced-wg settings set [--xray-path P] [--wg-quick-path P] [--wg-path P]
                          [--xray-log-level warning|info|debug|error|none] [--lang en|zh] [--json]
 ```
 
-An empty path (`""`) in `settings set` means auto-detect. On Windows, `--wg-quick-path` is the path of `wireguard.exe`.
+An empty path (`""`) in `settings set` means auto-detect. On Windows, `--wg-quick-path` is the path of `wireguard.exe`. While the service runs, only root or an elevated Administrator can change the three paths (also through `apply`), because the service runs these programs with full rights.
 
 ### apply, export, install, uninstall, service, version
 
@@ -1325,7 +1350,7 @@ Replaces the installed binary and restarts the service with a handoff: WireGuard
 | 5 | network unreachable |
 | 6 | service not running |
 | 7 | permission denied |
-| 8 | conflict (duplicate name, port or interface) |
+| 8 | conflict (duplicate name, port or interface; also: `client fetch` got significant changes that were not confirmed) |
 
 ### JSON output
 
@@ -1393,9 +1418,13 @@ Apply       {"instance": name, "running": bool, "waited": bool, "in_sync": bool,
 Mutation    server create|set, client create|set|fetch, instance enable|disable:
             {"instance": Instance (with details), "created": bool (create only; false when
              --if-not-exists found it), "fetch": {"message", "address", "pinned": bool,
-             "fingerprint"} (fetch only), "apply": Apply (omitted if not applicable),
+             "fingerprint", "pending": bool, "digest", "changes": [Change]} (fetch only;
+             pending: significant changes, nothing was applied, exit code 8),
+             "apply": Apply (omitted if not applicable),
              "warnings": [string] (omitted if none; server set adds a note when the clients
              must fetch their config again)}
+            Change: {"field", "old", "new", "secret": bool, "significant": bool} (old, new
+             and secret omitted if empty; the values of secrets are never included)
 
 Action      instance start|stop|restart|delete, node delete, inbound delete:
             {"action": "start"|"stop"|"restart"|"delete", "kind": "server"|"client"|"node"|"inbound",
@@ -1645,14 +1674,14 @@ inbounds:
 **WireGuard.**
 
 - Peers and endpoints are changed with wgctrl (netlink on Linux, the wireguard-go UAPI socket on macOS, WireGuardNT on Windows), falling back to the `wg` command. Bringing an interface up or down still uses `wg-quick` / the WireGuard tunnel service.
-- Switching a client between direct and Xray only starts or stops xray and changes the peer endpoint; the interface is not rebuilt (this is why such clients always use MTU 1280).
+- Switching a client between direct and Xray only starts or stops xray and changes the peer endpoint; the interface is not rebuilt (this is why such clients use an MTU of at most 1280).
 
 **Status.** `instance status` (and `--json`) shows `desired_generation`, `applied_generation`, `in_sync`, `apply_method` (`start`, `hot`, `restart` or `none`) and `last_error`. Commands that change a running instance wait until it is applied, unless `--no-wait` is given.
 
 ### Process supervision
 
 - xray child processes die with the service: on Windows they are in a Job object with `KILL_ON_JOB_CLOSE`, on Linux they get `Pdeathsig` = SIGKILL.
-- On every OS (and as the only mechanism on macOS) PID files in `<data dir>/run` are used to kill leftover processes after a crash. A process is only killed after its executable, command line and start time have been verified.
+- On every OS (and as the only mechanism on macOS) PID files in `<data dir>/run` are used to kill leftover processes after a crash. A process is only killed after its executable, start time and (except on Windows, where the first two are enough) command line have been verified.
 - At service start, leftover WireGuard interfaces of instances that are not running are brought down; then the instances marked auto-start are started (`instance enable|disable` controls this). During `advanced-wg upgrade`, a fresh handoff marker (`<data dir>/run/upgrade.json`, at most 2 minutes old) makes the new service take the listed interfaces over instead; see [Upgrading](#10-upgrading).
 - A crashed xray process is restarted automatically.
 
@@ -1660,6 +1689,7 @@ inbounds:
 
 - The config service uses a self-signed TLS certificate with **certificate pinning**: clients can enter the fingerprint shown on the server (a join URL carries it); if left empty, the first connection is trusted and the fingerprint is pinned (TOFU). A later mismatch is refused.
 - Clients send only their WireGuard **public key**; private keys never leave the client.
+- The config a client receives is checked strictly before it is stored, and again before a WireGuard file is written, because `wg-quick` runs lines such as `PostUp` as root. Significant changes need a confirmation: see [Confirming changes from the server](#confirming-changes-from-the-server).
 - Access tokens are compared in constant time; 5 failed attempts within a minute block the source IP for 5 minutes. Regenerating a token does not affect already-registered clients.
 - Each client gets its own WireGuard preshared key. Removing a client on the server takes effect immediately.
 - `state.json` (which contains private keys) and all generated configs are written with mode 0600. The system data directory is 0700 root (Linux/macOS) or limited to SYSTEM and Administrators by ACL (Windows).
@@ -1701,7 +1731,7 @@ inbounds:
 | `upgrade`: `this service process is not the one the service manager runs (...)`, `systemd-run was not found ...` or (Windows) `the service runs inside a job object that kills all its processes ...`, exit code **2** | The helper could not restart the service: it was started by hand in the foreground, Linux runs without systemd, or the Windows service runs in a job object that would end the helper. Stop the service (`advanced-wg service stop`, your init system, or Ctrl+C for a service in the foreground), run `advanced-wg upgrade NEW_BINARY` again ([offline mode](#when-the-service-is-not-running); without an installed service it replaces the program you run, so use the installed `advanced-wg`), then start the service. |
 | `upgrade`: `the running service is too old for a seamless upgrade (it has no upgrade route) ...` (exit code **1**), or `unknown command "upgrade"` (exit code **2**) | The running service, or the installed binary you ran, does not have the upgrade command yet. Follow the three steps the message prints (`service stop`, `upgrade NEW_BINARY --yes`, `service start`, run with the new binary), see [Upgrading from a version without the upgrade command](#upgrading-from-a-version-without-the-upgrade-command). |
 | `upgrade` (service not running): `the service is installed, but the binary it runs cannot be determined (...)`, exit code **1** | The systemd unit, launchd plist or Windows service configuration could not be read or names no program. Replace the binary by hand, or reinstall with `install`. |
-| `upgrade`: `an upgrade to X is already in progress (started ...)`, exit code **8** | Wait until it has finished; `advanced-wg info` shows the result. A marker left by an interrupted upgrade is removed at the next service start once it is older than 2 minutes, and blocks for at most 10 minutes. |
+| `upgrade`: `an upgrade to X is already in progress (started ...)`, exit code **8** | Wait until it has finished; `advanced-wg info` shows the result. A marker left by an interrupted upgrade is removed at the next service start once it is older than 2 minutes (10 minutes if a new service had already taken over), and blocks for at most 10 minutes. |
 | `Last upgrade: upgrade X -> Y failed: the service was stopped or restarted by someone else before the upgrade restart ...` | The service was stopped or restarted (by an administrator, or the service manager) after the upgrade was accepted and before the helper restarted it, so the helper did nothing. The new binary is installed and runs from the next start, but it was not checked: check `advanced-wg info` and the instances after starting the service. |
 | `Last upgrade: upgrade X -> Y failed and was rolled back: <reason>` in `info` / `service status`, or `upgrade --wait` ends with exit code **1** | The new version did not pass the [health check](#health-check-and-automatic-rollback); the old version runs again and has taken the interfaces over. The reason is in that line; the details are in `<data dir>/upgrade.log` (Linux also `journalctl -u 'advanced-wg-upgrade-*'`) and in the service log, which also holds the new version's own start errors. For `instances not healthy: NAME: ...` see `advanced-wg logs NAME`. A stop of the service during the health check also leads to a rollback. If the line adds `rollback problem: ...`, the old version could not be restored or started: [roll back by hand](#manual-rollback). `no upgrade result within 3m0s` means the result did not arrive in time: check `advanced-wg info` and `upgrade.log` later. |
 | `sudo: advanced-wg: command not found` | `/usr/local/bin` is not in sudo's `secure_path`: use `/usr/local/bin/advanced-wg` or install with `--group`. |

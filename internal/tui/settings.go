@@ -69,7 +69,8 @@ func settingsForm(a *App) *form {
 		if f.get("loglevel").changed() {
 			o.XrayLogLevel = ctl.Ptr(f.choice("loglevel"))
 		}
-		if f.get("lang").changed() {
+		langChanged := f.get("lang").changed()
+		if langChanged {
 			o.Language = ctl.Ptr(lang)
 		}
 		if err := a.call(func(ctx context.Context, c ctl.Controller) error {
@@ -79,6 +80,9 @@ func settingsForm(a *App) *form {
 			return nil, err
 		}
 		i18n.SetLang(lang)
+		if langChanged {
+			a.opts.LangFixed = false
+		}
 		a.loadInfo()
 		a.Pop()
 		a.Flash(T("settings saved", "设置已保存"))

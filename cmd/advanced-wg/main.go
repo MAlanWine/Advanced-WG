@@ -12,7 +12,7 @@ import (
 
 func main() {
 	cli.RunTUI = func(o cli.TUIOptions) error {
-		return tui.Run(tui.Options{DataDir: o.DataDir, Endpoint: o.Endpoint})
+		return tui.Run(tui.Options{DataDir: o.DataDir, Endpoint: o.Endpoint, LangFixed: o.LangFixed})
 	}
 	os.Exit(cli.Main(os.Args[1:]))
 }

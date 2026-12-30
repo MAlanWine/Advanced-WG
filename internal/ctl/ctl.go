@@ -178,14 +178,6 @@ type ImportResult struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
-// FetchResult is the outcome of fetching a client's config.
-type FetchResult struct {
-	Message     string `json:"message"`
-	Address     string `json:"address"`
-	Pinned      bool   `json:"pinned"`
-	Fingerprint string `json:"fingerprint"`
-}
-
 // Controller is every query and operation the TUI and the command line use.
 // Instance and node references (ref) are a name or an ID.
 type Controller interface {
@@ -208,7 +200,10 @@ type Controller interface {
 	// generation (or ctx ends) and returns the final status.
 	WaitSynced(ctx context.Context, ref string) (*Status, error)
 
-	FetchClientConfig(ctx context.Context, ref string) (*FetchResult, error)
+	// FetchClientConfig gets a client's config from its server. A config that
+	// differs significantly from the saved one is not applied but returned as
+	// pending; call again with FetchOptions.Accept once the user agreed.
+	FetchClientConfig(ctx context.Context, ref string, o FetchOptions) (*FetchResult, error)
 	PeerStats(ctx context.Context, ref string) (map[string]wg.PeerStatus, error)
 	RemovePeer(ctx context.Context, ref, peer string) (*config.Peer, error)
 	RegenerateToken(ctx context.Context, ref string) (string, error)

@@ -183,6 +183,9 @@ func buildDesired(d *config.Data, in *config.Instance) (*desired, error) {
 	default:
 		return nil, fmt.Errorf("unknown instance kind %q", in.Kind)
 	}
+	if err := nd.conf.Check(); err != nil {
+		return nil, err
+	}
 	nd.ifaceKey = hashOf([]any{nd.conf.PrivateKey, nd.conf.Address, nd.conf.ListenPort, nd.conf.MTU})
 	if nd.xray != nil {
 		l, err := xray.ParseLayout(nd.xray)

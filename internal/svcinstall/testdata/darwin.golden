@@ -53,9 +53,10 @@ Notes:
 == Install plan (darwin) ==
 Binary:                /usr/local/bin/advanced-wg  (copy of this executable)
 Data directory:        /Library/Application Support/advanced-wg  (mode 0700)
+Language setting:      zh
 Control endpoint:      /var/run/advanced-wg/control.sock
 Service name:          advanced-wg
-Command line:          /usr/local/bin/advanced-wg --data '/Library/Application Support/advanced-wg' --lang zh service --group admin
+Command line:          /usr/local/bin/advanced-wg --data '/Library/Application Support/advanced-wg' service --group admin
 
 -- File: /Library/LaunchDaemons/com.alanwine.advanced-wg.plist (mode 0644) --
 <?xml version="1.0" encoding="UTF-8"?>
@@ -69,8 +70,6 @@ Command line:          /usr/local/bin/advanced-wg --data '/Library/Application S
 		<string>/usr/local/bin/advanced-wg</string>
 		<string>--data</string>
 		<string>/Library/Application Support/advanced-wg</string>
-		<string>--lang</string>
-		<string>zh</string>
 		<string>service</string>
 		<string>--group</string>
 		<string>admin</string>

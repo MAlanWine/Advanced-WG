@@ -65,7 +65,8 @@ func overviewHelp() string {
 Usage:
   advanced-wg [global flags]                      open the TUI
   advanced-wg [global flags] <command> [args]     run a command (never prompts; except
-                                                  upgrade on a terminal without --yes)
+                                                  upgrade and client fetch on a terminal
+                                                  without --yes)
 
 Commands:
   server     create, change and inspect server instances; join URLs, tokens, clients
@@ -111,7 +112,8 @@ Run 'advanced-wg <command> --help' for the flags of a command.
 用法:
   advanced-wg [全局参数]                          打开 TUI
   advanced-wg [全局参数] <命令> [参数]            执行命令（不弹出交互提示；在终端中
-                                                  执行 upgrade 且未加 --yes 时除外）
+                                                  执行 upgrade 或 client fetch
+                                                  且未加 --yes 时除外）
 
 命令:
   server     创建、修改、查看服务端实例；接入串、令牌、客户端管理
@@ -235,7 +237,7 @@ func clientHelp() string {
         [--mode direct|xray] [--local-port P] [--chain n1,n2] [--autostart]
         [--fetch] [--if-not-exists] [--json]
   advanced-wg client set NAME [options] [--no-wait] [--json]
-  advanced-wg client fetch NAME [--no-wait] [--json]
+  advanced-wg client fetch NAME [--yes] [--no-wait] [--json]
   advanced-wg client show NAME [--json]
 
 Options:
@@ -254,13 +256,19 @@ Options:
   --autostart[=false]  start with the service
   --fetch              (create) fetch the config from the server right away
   --if-not-exists      (create) if the client exists, print it and exit 0
+  --yes                (fetch) apply significant changes without asking
+
+fetch compares the new config with the saved one. Significant changes (server key,
+addresses, ports, Xray parameters) are applied only after you confirmed them: at the
+prompt (v shows the changes), or with --yes. In scripts the exit code is 8 without it.
+Invalid values are always refused.
 `, `用法:
   advanced-wg client create --name 名称 (--join 接入串 | --server 地址 [--api-port 端口]
         (--token-file 文件|- | 环境变量 ADVANCED_WG_TOKEN) [--fingerprint SHA256])
         [--mode direct|xray] [--local-port 端口] [--chain n1,n2] [--autostart]
         [--fetch] [--if-not-exists] [--json]
   advanced-wg client set 名称 [选项] [--no-wait] [--json]
-  advanced-wg client fetch 名称 [--no-wait] [--json]
+  advanced-wg client fetch 名称 [--yes] [--no-wait] [--json]
   advanced-wg client show 名称 [--json]
 
 选项:
@@ -279,6 +287,11 @@ Options:
   --autostart[=false]  随服务启动
   --fetch              （create）创建后立即从服务端获取配置
   --if-not-exists      （create）客户端已存在时输出它并以 0 退出
+  --yes                （fetch）不询问，直接应用重大变动
+
+fetch 会比较新配置与已保存的配置。重大变动（服务端公钥、地址、端口、Xray 参数）
+只有在你确认后才会应用：在提示处确认（v 可查看变动），或加 --yes。脚本中未加
+--yes 时退出码为 8。不合法的值一律拒绝。
 `)
 }
 

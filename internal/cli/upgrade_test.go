@@ -249,7 +249,7 @@ func TestChooseOfflineTarget(t *testing.T) {
 // connect. (A privileged caller reaches the engine, which only upgrades as
 // part of the service process: usage error.)
 func TestUpgradeThroughServicePermission(t *testing.T) {
-	ep, eng := startService(t, ipc.CurrentUserSDDL())
+	ep, eng := startServiceAs(t, ipc.CurrentUserSDDL(), nil)
 	nb := fakeNewBinary(t)
 	t.Setenv(fakeVersionEnv, "99.0.0")
 	r := &runner{t: t, base: []string{"--socket", ep, "--data", t.TempDir()}}

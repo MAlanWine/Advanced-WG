@@ -31,7 +31,7 @@ func (s *clientScreen) Help() string {
 func (s *clientScreen) Init(a *App) tea.Cmd {
 	if s.fetch {
 		s.fetch = false
-		return fetchConfig(a, s.id)
+		return fetchConfig(a, s.id, "")
 	}
 	return statsCmd(a, s.id)
 }
@@ -40,12 +40,15 @@ func (s *clientScreen) Init(a *App) tea.Cmd {
 // also kept (fetchErrs) and shown in full on the client page: the status bar
 // has room for one line only, and a relay-chain failure explains itself at
 // length (which hop, how to test the nodes, how to clear the chain).
-func fetchConfig(a *App, id string) tea.Cmd {
+//
+// Significant changes are not applied: the review page opens, and confirming
+// there fetches again with accept = the digest of what was reviewed.
+func fetchConfig(a *App, id, accept string) tea.Cmd {
 	c := a.ctl
 	return a.Do(T("authenticating with the server and fetching config ..", "正在连接服务端完成鉴权并获取配置 .."), func() opDoneMsg {
 		ctx, cancel := ctxTimeout(time.Minute)
 		defer cancel()
-		res, err := c.FetchClientConfig(ctx, id)
+		res, err := c.FetchClientConfig(ctx, id, ctl.FetchOptions{Accept: accept})
 		keep := func(a *App) tea.Cmd {
 			if a.fetchErrs == nil {
 				a.fetchErrs = map[string]string{}
@@ -59,6 +62,12 @@ func fetchConfig(a *App, id string) tea.Cmd {
 		}
 		if err != nil {
 			return opDoneMsg{err: err, after: keep}
+		}
+		if res.Pending {
+			return opDoneMsg{after: func(a *App) tea.Cmd {
+				keep(a)
+				return a.Push(&reviewScreen{id: id, res: res, again: accept != ""})
+			}}
 		}
 		return opDoneMsg{text: res.Message, after: keep}
 	})
@@ -101,7 +110,7 @@ func (s *clientScreen) Update(a *App, msg tea.Msg) tea.Cmd {
 		case "s":
 			return toggleInstance(a, inst)
 		case "f":
-			return fetchConfig(a, s.id)
+			return fetchConfig(a, s.id, "")
 		case "e":
 			return a.Push(clientForm(a, inst))
 		case "l":

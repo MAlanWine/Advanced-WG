@@ -41,7 +41,7 @@ Xray:    client WireGuard --> 127.0.0.1:51821/udp --> client xray
 Control: advanced-wg (TUI) / advanced-wg <command>  --local socket or pipe-->  advanced-wg service
 ```
 
-The service is the only process that runs instances; the TUI and the command line are its clients. Details: [Concepts](docs/USAGE.md#1-concepts) and [Tutorial B](docs/USAGE.md#4-tutorial-b---xray-transport-with-reality).
+In service mode (the normal case) the service is the only process that runs instances; the TUI and the command line are its clients. Details: [Concepts](docs/USAGE.md#1-concepts) and [Tutorial B](docs/USAGE.md#4-tutorial-b---xray-transport-with-reality).
 
 ## Requirements
 
@@ -137,6 +137,7 @@ The detailed guide is **[docs/USAGE.md](docs/USAGE.md)** ([简体中文](docs/US
 
 - The config service uses a self-signed TLS certificate with **certificate pinning** (the join URL carries the fingerprint; otherwise the first connection is trusted and pinned).
 - Clients send only their WireGuard **public key**; each client gets its own preshared key; removing a client takes effect immediately.
+- A config a server sends is validated strictly, so it cannot carry commands into `wg-quick`; significant changes to it are applied only after you reviewed and confirmed them.
 - Access tokens are compared in constant time; 5 failed attempts within a minute block the source IP for 5 minutes.
 - `state.json` and all generated configs are mode 0600 in a data directory readable only by root / Administrators; the local control API accepts only root / Administrators (or one group chosen at install on Linux/macOS).
 - Xray without REALITY is refused for public server addresses.

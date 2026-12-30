@@ -30,6 +30,9 @@ import (
 type TUIOptions struct {
 	DataDir  string
 	Endpoint string
+	// LangFixed: the language was chosen by --lang or ADVANCED_WG_LANG (and
+	// is already active), so the saved setting must not replace it.
+	LangFixed bool
 }
 
 // RunTUI starts the TUI; set by package main (keeps cli independent of tui).
@@ -328,7 +331,7 @@ func (a *app) cmdTUI(args []string) error {
 	if RunTUI == nil {
 		return ctl.New(ctl.CodeGeneral, i18n.T("the TUI is not available in this build", "此版本不包含 TUI"))
 	}
-	return RunTUI(TUIOptions{DataDir: a.dataDirPath(), Endpoint: a.endpoint()})
+	return RunTUI(TUIOptions{DataDir: a.dataDirPath(), Endpoint: a.endpoint(), LangFixed: a.langFixed})
 }
 
 func (a *app) cmdHelp(args []string) error {

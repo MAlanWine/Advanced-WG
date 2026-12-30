@@ -118,14 +118,14 @@ func TestPlanDetails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantArgs := []string{"--data", "/srv/advanced wg", "--lang", "zh", "service", "--group", "awg"}
+	wantArgs := []string{"--data", "/srv/advanced wg", "service", "--group", "awg"}
 	if !reflect.DeepEqual(p.Args, wantArgs) {
 		t.Errorf("args = %q", p.Args)
 	}
 	unit := p.Files[0].Content
 	for _, want := range []string{
 		"Type=simple", "Restart=on-failure", "RestartSec=3", "After=network-online.target", "Wants=network-online.target",
-		`ExecStart=/usr/local/bin/advanced-wg --data "/srv/advanced wg" --lang zh service --group awg`,
+		`ExecStart=/usr/local/bin/advanced-wg --data "/srv/advanced wg" service --group awg`,
 	} {
 		if !strings.Contains(unit, want+"\n") {
 			t.Errorf("unit lacks %q", want)
@@ -365,5 +365,26 @@ func TestExecFromInstalledConfig(t *testing.T) {
 	}
 	if ExecFromUnit("[Unit]\n") != "" || ExecFromPlist("<plist/>") != "" {
 		t.Error("missing program")
+	}
+}
+
+// install --lang stores the language as the saved setting (which the service
+// follows) instead of fixing it on the service command line.
+func TestSaveLang(t *testing.T) {
+	dir := t.TempDir()
+	lang := func() string {
+		st, err := config.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Settings().Language
+	}
+	for _, step := range []struct{ give, want string }{{"zh", "zh"}, {"", "zh"}, {"en", "en"}} {
+		if err := saveLang(dir, step.give); err != nil {
+			t.Fatal(err)
+		}
+		if got := lang(); got != step.want {
+			t.Errorf("saveLang(%q): %q, want %q", step.give, got, step.want)
+		}
 	}
 }

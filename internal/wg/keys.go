@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"strings"
 
 	"golang.org/x/crypto/curve25519"
 
@@ -60,6 +61,10 @@ func GeneratePSK() (string, error) {
 
 // ValidKey reports whether s is a valid 32-byte base64 key.
 func ValidKey(s string) bool {
+	// the decoder skips line breaks, but a key is written into config files
+	if strings.ContainsAny(s, "\r\n") {
+		return false
+	}
 	b, err := base64.StdEncoding.DecodeString(s)
 	return err == nil && len(b) == 32
 }

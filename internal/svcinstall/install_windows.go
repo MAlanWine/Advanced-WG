@@ -244,6 +244,9 @@ func installPlatform(p *Plan, o Options, src string, out io.Writer) error {
 	if err := importState(o.ImportFrom, p.DataDir, out); err != nil {
 		return err
 	}
+	if err := saveLang(p.DataDir, p.Lang); err != nil {
+		return err
+	}
 	cfg := serviceConfig(p)
 	if existing {
 		cfg.BinaryPathName = p.CommandLine

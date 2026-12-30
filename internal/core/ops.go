@@ -377,6 +377,9 @@ func applyClientOptions(d *config.Data, in *config.Instance, o ctl.ClientOptions
 	if cc.ServerHost == "" {
 		return usageMsg(T("server address must not be empty", "服务器地址不能为空"))
 	}
+	if hasControl(cc.ServerHost) || strings.ContainsRune(cc.ServerHost, ' ') {
+		return usage(T("invalid server address %q", "服务器地址无效：%q"), cc.ServerHost)
+	}
 	if o.APIPort != nil {
 		if err := validPort(*o.APIPort, T("service port", "服务端口")); err != nil {
 			return err
@@ -731,7 +734,9 @@ func classifyFetch(err error) error {
 
 // FetchClientConfig implements ctl.Controller. It authenticates with the
 // server and stores the config; a running instance applies it automatically.
-func (e *Engine) FetchClientConfig(ctx context.Context, ref string) (*ctl.FetchResult, error) {
+// An invalid config is refused; one with significant changes is stored only
+// when o.Accept names it.
+func (e *Engine) FetchClientConfig(ctx context.Context, ref string, o ctl.FetchOptions) (*ctl.FetchResult, error) {
 	d := e.Store.Snapshot()
 	inst, err := findInstance(d, ref)
 	if err != nil {
@@ -782,6 +787,10 @@ func (e *Engine) FetchClientConfig(ctx context.Context, ref string) (*ctl.FetchR
 		}
 		return nil, classifyFetch(err)
 	}
+	if err := checkReceived(rc); err != nil {
+		log.Add(err.Error())
+		return nil, err
+	}
 	if cc.Mode == config.ModeXray && rc.Xray != nil {
 		if err := CheckPlaintext(rc.Xray, cc.ServerHost); err != nil {
 			log.Add(err.Error())
@@ -789,11 +798,18 @@ func (e *Engine) FetchClientConfig(ctx context.Context, ref string) (*ctl.FetchR
 	}
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
-	res := &ctl.FetchResult{Address: rc.Address}
+	res := &ctl.FetchResult{Address: rc.Address, Digest: receivedDigest(rc)}
+	errPending := errors.New("pending")
 	_, err = e.mutate(func(d *config.Data) error {
 		in := d.Instance(id)
 		if in == nil || in.Client == nil {
 			return notFound(T("instance", "实例"), ref)
+		}
+		var significant bool
+		res.Changes, significant = diffReceived(in.Client.Received, rc)
+		if significant && o.Accept != res.Digest {
+			res.Pending, res.Fingerprint = true, fp
+			return errPending // keep the saved config
 		}
 		in.Client.Received = rc
 		if in.Client.Fingerprint == "" {
@@ -803,6 +819,13 @@ func (e *Engine) FetchClientConfig(ctx context.Context, ref string) (*ctl.FetchR
 		res.Fingerprint = in.Client.Fingerprint
 		return nil
 	})
+	if res.Pending {
+		res.Message = fmt.Sprintf(T("the server sent a config with significant changes (%s). It was NOT applied, the current config stays in use. Review the changes and confirm them: advanced-wg client fetch %s, or f on the client page of the TUI",
+			"服务端下发的配置有重大变动（%s）。尚未应用，继续使用当前配置。请查看并确认变动：advanced-wg client fetch %s，或在 TUI 客户端页面按 f"),
+			strings.Join(ctl.SignificantFields(res.Changes), ", "), shellArg(inst.Name))
+		log.Add(res.Message)
+		return res, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1193,33 +1216,10 @@ var LogLevels = []string{"warning", "info", "debug", "error", "none"}
 func (e *Engine) UpdateSettings(ctx context.Context, o ctl.SettingsOptions) (*config.Settings, error) {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
-	check := func(p *string, label string) (string, error) {
-		v := strings.TrimSpace(*p)
-		if v == "" {
-			return "", nil
-		}
-		if _, err := os.Stat(v); err != nil {
-			return "", ctl.Errorf(ctl.CodeNotFound, T("%s: file does not exist: %s", "%s：文件不存在: %s"), label, v)
-		}
-		return cleanPath(v), nil
-	}
 	var s config.Settings
 	_, err := e.mutate(func(d *config.Data) error {
-		var err error
-		if o.XrayPath != nil {
-			if d.Settings.XrayPath, err = check(o.XrayPath, T("xray path", "xray 路径")); err != nil {
-				return err
-			}
-		}
-		if o.WGQuickPath != nil {
-			if d.Settings.WGQuickPath, err = check(o.WGQuickPath, T("wg-quick path", "wg-quick 路径")); err != nil {
-				return err
-			}
-		}
-		if o.WGPath != nil {
-			if d.Settings.WGPath, err = check(o.WGPath, T("wg path", "wg 路径")); err != nil {
-				return err
-			}
+		if err := setToolPaths(ctx, &d.Settings, o.XrayPath, o.WGQuickPath, o.WGPath); err != nil {
+			return err
 		}
 		if o.XrayLogLevel != nil {
 			lv := strings.ToLower(strings.TrimSpace(*o.XrayLogLevel))
@@ -1249,6 +1249,44 @@ func (e *Engine) UpdateSettings(ctx context.Context, o ctl.SettingsOptions) (*co
 		i18n.SetLang(s.Language)
 	}
 	return &s, nil
+}
+
+// setToolPaths changes the paths of the programs the engine runs (nil =
+// unchanged). The service runs them as root/SYSTEM, so a restricted caller
+// (see ctl.WithRestriction) cannot change them, not even back to auto-detect;
+// giving the current value again is fine, so such a caller can still apply a
+// network.yaml that contains them.
+func setToolPaths(ctx context.Context, s *config.Settings, xrayPath, wgQuickPath, wgPath *string) error {
+	for _, f := range []struct {
+		given *string
+		cur   *string
+		label string
+	}{
+		{xrayPath, &s.XrayPath, T("xray path", "xray 路径")},
+		{wgQuickPath, &s.WGQuickPath, T("wg-quick path", "wg-quick 路径")},
+		{wgPath, &s.WGPath, T("wg path", "wg 路径")},
+	} {
+		if f.given == nil {
+			continue
+		}
+		v := cleanPath(strings.TrimSpace(*f.given))
+		if v == *f.cur {
+			continue
+		}
+		// before looking at the file: do not tell a restricted caller which
+		// files exist
+		if err := ctl.Restriction(ctx); err != nil {
+			return ctl.Wrap(ctl.CodePermission, fmt.Errorf(T("cannot change the %s, a program the service runs with full rights: %w",
+				"不能修改%s（服务会以最高权限运行该程序）：%w"), f.label, err))
+		}
+		if v != "" {
+			if _, err := os.Stat(v); err != nil {
+				return ctl.Errorf(ctl.CodeNotFound, T("%s: file does not exist: %s", "%s：文件不存在: %s"), f.label, v)
+			}
+		}
+		*f.cur = v
+	}
+	return nil
 }
 
 func cleanPath(p string) string {

@@ -339,7 +339,7 @@ func newHotNet(t *testing.T) *hotNet {
 	if err := env.st.Update(func(d *config.Data) error { d.Instances = append(d.Instances, cli); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.e.FetchClientConfig(ctx, cli.ID); err != nil {
+	if _, err := env.e.FetchClientConfig(ctx, cli.ID, ctl.FetchOptions{}); err != nil {
 		t.Fatalf("fetch: %v\n%s", err, n.logs(cli.ID))
 	}
 	if _, err := env.e.UpdateClient(ctx, cli.ID, ctl.ClientOptions{Mode: strp("xray"), Chain: &[]string{"relay1"}}); err != nil {

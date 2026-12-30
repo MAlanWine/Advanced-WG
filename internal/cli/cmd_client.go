@@ -178,7 +178,7 @@ func (a *app) clientCreate(args []string) error {
 	if !*js {
 		a.printf(i18n.T("Created client %s.\n", "已创建客户端 %s。\n"), v.Instance.Name)
 	}
-	fr, err := c.FetchClientConfig(a.ctx, v.Instance.ID)
+	fr, err := c.FetchClientConfig(a.ctx, v.Instance.ID, ctl.FetchOptions{}) // (first fetch: nothing to compare with)
 	if err != nil {
 		return &ctl.Error{Code: ctl.CodeOf(err), Err: err,
 			Msg: i18n.T("client created, but fetching its config failed: ", "客户端已创建，但获取配置失败：") + err.Error()}
@@ -236,6 +236,7 @@ func (a *app) clientView(c ctl.Controller, ref string) (*ctl.InstanceView, error
 
 func (a *app) clientFetch(args []string) error {
 	f := a.newFlags(a.path)
+	yes := f.bool("yes", "y")
 	js := f.bool("json")
 	noWait := f.bool("no-wait")
 	ref, err := f.parseOne(args, instanceName())
@@ -250,8 +251,14 @@ func (a *app) clientFetch(args []string) error {
 	if err != nil {
 		return err
 	}
-	fr, err := c.FetchClientConfig(a.ctx, v.Instance.ID)
+	fr, err := a.fetchReviewed(c, v.Instance.ID, v.Instance.Name, *yes, *js)
 	if err != nil {
+		if *js && fr != nil { // pending: tell scripts what changed
+			nodes, _ := c.Nodes(a.ctx)
+			if perr := a.printJSON(mutationOut{Instance: toInstance(v, true, nodes), Fetch: fr}); perr != nil {
+				return perr
+			}
+		}
 		return err
 	}
 	return a.finishMutation(c, v, fr, *js, *noWait, nil, i18n.T("Client %s:\n", "客户端 %s：\n"))

@@ -1,11 +1,15 @@
 package wg
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
+
+	"advancedwg/internal/i18n"
 )
 
 // PeerConf is one [Peer] section.
@@ -25,6 +29,23 @@ type Conf struct {
 	ListenPort int
 	MTU        int
 	Peers      []PeerConf
+}
+
+// Check refuses values that would break out of their line: wg-quick runs
+// lines such as "PostUp = ..." as root. The callers validate their input; this
+// is the last line of defense before a file is written, whatever the source.
+func (c *Conf) Check() error {
+	vals := append([]string{c.PrivateKey}, c.Address...)
+	for _, p := range c.Peers {
+		vals = append(vals, p.PublicKey, p.PresharedKey, p.AllowedIPs, p.Endpoint)
+	}
+	for _, v := range vals {
+		if strings.ContainsFunc(v, unicode.IsControl) {
+			return errors.New(i18n.T("the WireGuard config contains a line break or control character; refusing to use it (for a client: fetch the config again)",
+				"WireGuard 配置中含有换行或控制字符，拒绝使用（客户端请重新获取配置）"))
+		}
+	}
+	return nil
 }
 
 // Render produces the config text. With stripped=true only fields understood by

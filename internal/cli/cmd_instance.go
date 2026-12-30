@@ -156,7 +156,8 @@ func (a *app) instanceAutoStart(on bool, args []string) error {
 		return err
 	}
 	if *js {
-		return a.printJSON(mutationOut{Instance: toInstance(v, false, nil)})
+		nodes, _ := c.Nodes(a.ctx)
+		return a.printJSON(mutationOut{Instance: toInstance(v, true, nodes)})
 	}
 	if on {
 		a.printf(i18n.T("%s will start with the service.\n", "%s 将随服务启动。\n"), v.Instance.Name)

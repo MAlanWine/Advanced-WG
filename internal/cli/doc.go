@@ -6,11 +6,12 @@ package cli
 // their names and meaning. Times are RFC 3339; fields marked "omitted if
 // empty" are left out when they have their zero value. Output never contains
 // WireGuard private keys, preshared keys, TLS private keys, REALITY private
-// keys or client access tokens (only `server show` prints the server's own
-// access token, which clients need to join). Server inbound credentials
-// (UUID, password, Shadowsocks key, REALITY private key) are never shown
-// either. Errors are not JSON: they are
-// written to stderr as "error: <message>" and reported through the exit code.
+// keys or client access tokens (the server's own access token, which clients
+// need to join, is printed by `server show`, `server create|set`, `server token`
+// and, inside the URL, `server join-url`: keep their output out of logs).
+// Server inbound credentials (UUID, password, Shadowsocks key, REALITY private
+// key) are never shown either. Errors are not JSON: they are written to stderr
+// as "error: <message>" and reported through the exit code.
 //
 // Status (instance runtime status; "status" in the shapes below):
 //
@@ -87,10 +88,18 @@ package cli
 //
 //	{"instance": Instance (with "server"/"client" details),
 //	 "created": bool (create only; false when --if-not-exists found it),
-//	 "fetch": {"message", "address", "pinned": bool, "fingerprint"} (fetch only),
+//	 "fetch": {"message", "address", "pinned": bool, "fingerprint",
+//	           "pending": bool (significant changes: nothing was applied, exit code 8;
+//	                            omitted if false), "digest", "changes": [Change]
+//	                            (omitted if none)} (fetch only),
 //	 "apply": Apply (omitted if not applicable),
 //	 "warnings": [string] (omitted if none; `server set` adds a note when
 //	              the clients must fetch their config again)}
+//
+// Change (what differs from the client's saved config):
+//
+//	{"field", "old", "new", "secret": bool, "significant": bool}   (old, new and
+//	 secret omitted if empty; the values of secrets are never included)
 //
 // Action (`instance start|stop|restart|delete`, `node delete`, `inbound delete`):
 //

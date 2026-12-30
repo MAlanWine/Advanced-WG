@@ -53,9 +53,10 @@ Notes:
 == Install plan (linux) ==
 Binary:                /usr/local/bin/advanced-wg  (copy of this executable)
 Data directory:        /srv/advanced wg  (mode 0700)
+Language setting:      zh
 Control endpoint:      /run/advanced-wg/control.sock
 Service name:          advanced-wg
-Command line:          /usr/local/bin/advanced-wg --data '/srv/advanced wg' --lang zh service --group awg
+Command line:          /usr/local/bin/advanced-wg --data '/srv/advanced wg' service --group awg
 
 -- File: /etc/systemd/system/advanced-wg.service (mode 0644) --
 [Unit]
@@ -65,7 +66,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/advanced-wg --data "/srv/advanced wg" --lang zh service --group awg
+ExecStart=/usr/local/bin/advanced-wg --data "/srv/advanced wg" service --group awg
 Restart=on-failure
 RestartSec=3
 KillMode=control-group

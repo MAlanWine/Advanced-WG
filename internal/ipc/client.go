@@ -204,9 +204,9 @@ func (c *Client) WaitSynced(ctx context.Context, ref string) (*ctl.Status, error
 }
 
 // FetchClientConfig implements ctl.Controller.
-func (c *Client) FetchClientConfig(ctx context.Context, ref string) (*ctl.FetchResult, error) {
+func (c *Client) FetchClientConfig(ctx context.Context, ref string, o ctl.FetchOptions) (*ctl.FetchResult, error) {
 	var v ctl.FetchResult
-	if err := c.call(ctx, "POST", "/v1/instances/"+esc(ref)+"/fetch", nil, &v); err != nil {
+	if err := c.call(ctx, "POST", "/v1/instances/"+esc(ref)+"/fetch", o, &v); err != nil {
 		return nil, err
 	}
 	return &v, nil

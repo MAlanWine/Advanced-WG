@@ -63,7 +63,7 @@ func (e *Engine) Apply(ctx context.Context, n *ctl.Network, o ctl.ApplyOptions) 
 	e.opMu.Lock()
 	var plan *applyPlan
 	if o.DryRun {
-		p, err := applyNetwork(e.Store.Snapshot(), n, o)
+		p, err := applyNetwork(ctx, e.Store.Snapshot(), n, o)
 		e.opMu.Unlock()
 		if err != nil {
 			return nil, err
@@ -76,7 +76,7 @@ func (e *Engine) Apply(ctx context.Context, n *ctl.Network, o ctl.ApplyOptions) 
 		return res, nil
 	}
 	if _, err := e.mutate(func(d *config.Data) error {
-		p, err := applyNetwork(d, n, o)
+		p, err := applyNetwork(ctx, d, n, o)
 		plan = p
 		return err
 	}); err != nil {
@@ -107,9 +107,14 @@ func (e *Engine) Apply(ctx context.Context, n *ctl.Network, o ctl.ApplyOptions) 
 	e.opMu.Unlock()
 
 	for _, f := range plan.fetch {
-		if _, err := e.FetchClientConfig(ctx, f.id); err != nil {
+		fr, err := e.FetchClientConfig(ctx, f.id, ctl.FetchOptions{})
+		if err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf(T("client %q: fetching the config failed: %v",
 				"客户端「%s」：获取配置失败：%v"), f.name, err))
+			continue
+		}
+		if fr.Pending { // (only clients without a config are fetched here, so normally never)
+			res.Warnings = append(res.Warnings, fmt.Sprintf(T("client %q: %s", "客户端「%s」：%s"), f.name, fr.Message))
 			continue
 		}
 		res.Changes = append(res.Changes, ctl.Change{Action: actFetch, Kind: string(config.KindClient), Name: f.name})
@@ -140,13 +145,13 @@ func kindLabel(k string) string {
 }
 
 // applyNetwork applies n to d (in place) and returns the resulting plan.
-func applyNetwork(d *config.Data, n *ctl.Network, o ctl.ApplyOptions) (*applyPlan, error) {
+func applyNetwork(ctx context.Context, d *config.Data, n *ctl.Network, o ctl.ApplyOptions) (*applyPlan, error) {
 	before := config.Clone(d)
 	if err := checkNetworkNames(n); err != nil {
 		return nil, err
 	}
 	if n.Settings != nil {
-		if err := applyNetSettings(d, n.Settings); err != nil {
+		if err := applyNetSettings(ctx, d, n.Settings); err != nil {
 			return nil, err
 		}
 	}
@@ -343,30 +348,8 @@ func pruneNetwork(d *config.Data, n *ctl.Network) {
 
 // ---------------------------------------------------------------- settings
 
-func applyNetSettings(d *config.Data, s *ctl.NetSettings) error {
-	path := func(p *string, cur *string, label string) error {
-		if p == nil {
-			return nil
-		}
-		v := cleanPath(strings.TrimSpace(*p))
-		if v == *cur {
-			return nil
-		}
-		if v != "" {
-			if _, err := os.Stat(v); err != nil {
-				return ctl.Errorf(ctl.CodeNotFound, T("%s: file does not exist: %s", "%s：文件不存在: %s"), label, v)
-			}
-		}
-		*cur = v
-		return nil
-	}
-	if err := path(s.XrayPath, &d.Settings.XrayPath, T("xray path", "xray 路径")); err != nil {
-		return err
-	}
-	if err := path(s.WGQuickPath, &d.Settings.WGQuickPath, T("wg-quick path", "wg-quick 路径")); err != nil {
-		return err
-	}
-	if err := path(s.WGPath, &d.Settings.WGPath, T("wg path", "wg 路径")); err != nil {
+func applyNetSettings(ctx context.Context, d *config.Data, s *ctl.NetSettings) error {
+	if err := setToolPaths(ctx, &d.Settings, s.XrayPath, s.WGQuickPath, s.WGPath); err != nil {
 		return err
 	}
 	if s.XrayLogLevel != nil {

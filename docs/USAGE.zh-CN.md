@@ -48,11 +48,10 @@ Advanced-WG 是一个可执行文件，承担三种角色：
         advanced-wg service        由 systemd / launchd / Windows SCM 启动
           |         |          |
      state.json   WireGuard    xray 子进程
-     （唯一的     接口
-      写入者）
+                  接口
 ```
 
-- **`advanced-wg service` 是唯一运行实例的进程，也是 `state.json` 唯一的写入者。** 执行 `advanced-wg install` 后，由服务管理器（systemd、launchd 或 Windows 服务控制管理器）启动。
+- **服务运行期间，它是唯一运行实例的进程，所有修改都经由它完成。**（服务未运行时，TUI 可以自己运行实例，命令行会直接修改 `state.json`，见[三种模式](#三种模式服务嵌入离线)。）执行 `advanced-wg install` 后，它由服务管理器（systemd、launchd 或 Windows 服务控制管理器）启动。
 - **TUI**（不带参数运行 `advanced-wg`）和**命令行**都通过本地控制 API 作为服务的客户端：在 Unix socket 或 Windows 命名管道上使用 HTTP + JSON，路径以 `/v1` 开头。源码中的接口是 `ctl.Controller`（`internal/ctl/ctl.go`）；`core.Engine` 是本地实现，`ipc.Client` 是远程实现，因此两个前端使用的是同一套操作。
 - **服务模式下退出 TUI 不会停止任何实例**，实例继续在服务中运行。
 
@@ -103,7 +102,7 @@ Advanced-WG 是一个可执行文件，承担三种角色：
 ### 控制端点与权限
 
 - 默认只有 **root**（Linux/macOS）或 **Administrators 和 SYSTEM**（Windows）可以连接控制端点。Windows 命名管道的安全描述符为 `D:P(A;;GA;;;SY)(A;;GA;;;BA)`，所以在 Windows 上 TUI 和命令行必须在已提升权限的终端（“以管理员身份运行”）中使用。
-- 在 Linux/macOS 上，`advanced-wg install --group 组名` 会以 0660 权限、属主 `root:组名` 创建 socket，该组成员无需 sudo 即可使用 TUI 和命令行（加入组后需重新登录）。
+- 在 Linux/macOS 上，`advanced-wg install --group 组名` 会以 0660 权限、属主 `root:组名` 创建 socket，该组成员无需 sudo 即可使用 TUI 和命令行（加入组后需重新登录）。请把该组成员视为 VPN 管理员：他们能读取所有密钥和令牌。但他们不能升级服务，也不能修改服务所运行程序的路径（`xray_path`、`wg_quick_path`、`wg_path`），这些操作需要 root。
 - 没有权限的客户端会得到退出码 7（权限不足）；TUI 会说明如何解决。
 - `--socket 端点`（或 `ADVANCED_WG_SOCKET`）用于连接其它控制端点。
 
@@ -111,9 +110,9 @@ Advanced-WG 是一个可执行文件，承担三种角色：
 
 界面、命令行和服务日志都支持英文（默认）和简体中文。
 
-- 单条命令：`--lang en|zh` 或 `ADVANCED_WG_LANG`。
+- 单条命令：`--lang en|zh` 或 `ADVANCED_WG_LANG`。对 TUI 而言，在 TUI 中另选语言之前一直有效。
 - 保存的设置：`settings set --lang zh`，或在 TUI 中按 `L`。服务跟随已保存的设置，因此修改它也会同时改变服务日志的语言。
-- `install --lang zh` 设置服务启动时使用的语言。
+- `install --lang zh` 把 `zh` 写入保存的设置。（较早的构建会把 `--lang` 写进服务命令行，每次启动都会覆盖保存的设置；重新执行一次 `install` 即可去掉。）
 
 ---
 
@@ -283,7 +282,7 @@ advanced-wg service [--group 组名]        # 在前台运行服务（即服务�
 ```
 
 - `--dry-run` 只打印 install 将要写入的文件和执行的命令，不做任何修改；配合 `--os` 可预览其它平台。
-- `--data 目录` 指定其它数据目录；`--lang` 设置服务启动时的语言；`--no-start` 只注册服务、不启动。
+- `--data 目录` 指定其它数据目录；`--lang` 把语言写入保存的设置；`--no-start` 只注册服务、不启动。
 - `--group 组名`（仅 Linux/macOS）允许该组访问控制 socket。
 - `daemon` 是 `service` 的已弃用别名。
 
@@ -467,7 +466,7 @@ sudo advanced-wg client set c1 --mode xray
 
 ### MTU
 
-只要服务端提供 Xray，其客户端就始终使用 **MTU 1280**（直连模式也一样），这样客户端在直连和 Xray 之间切换时无需重建 WireGuard 接口。（服务端自己的 `--mtu`，默认 1420，作用于服务端接口。）
+只要服务端提供 Xray，其客户端的 MTU 就**最多为 1280**（直连模式也一样；服务端 MTU 更低时按服务端的值），这样客户端在直连和 Xray 之间切换时无需重建 WireGuard 接口。（服务端自己的 `--mtu`，默认 1420，作用于服务端接口。）
 
 ### 不带加密层的 Xray
 
@@ -656,6 +655,29 @@ sudo advanced-wg client fetch c1     # TUI：在客户端页面按 f
 
 需要这样做且服务端已有客户端时，`server set` 会输出提示（JSON 中为 `warnings`）；TUI 会在服务端页面显示该提示。客户端的代理链会保留。
 
+### 确认服务端下发的变动
+
+客户端重新获取配置时，会把新配置与已保存的配置进行比较：
+
+- **不合法的值一律拒绝**，也无法选择接受：换行（可能把 `PostUp` 之类的命令带进 `wg-quick` 配置文件）、格式错误的密钥、不在网段内的地址、超出范围的端口。不做任何更改。
+- **重大变动需要你确认**：服务端公钥、各个地址、网段、端口、预共享密钥，以及所有 Xray 参数。确认之前不保存任何内容，运行中的客户端继续使用当前配置。
+- 只有 MTU 或 keepalive 变化时，直接应用，不询问。
+
+在 TUI 中，按 `f` 后会打开一个页面，列出哪些内容变了：`v` 查看 diff，`y` 应用并重新连接，`n` 保留当前配置。在命令行中：
+
+```
+$ sudo advanced-wg client fetch c1
+警告: 服务端为 c1 下发的配置有重大变动：服务端 WireGuard 端口
+提示: 如果这不是你预期的变动，请先检查服务端：它可能已被替换或入侵
+是否应用新配置并重新连接？[y = 应用 / v = 查看变动 / N = 不应用] v
+
+@@ wg_port  (服务端 WireGuard 端口)
+- 51820
++ 51999
+```
+
+在脚本中（没有终端，或使用 `--json`）会输出变动内容并以退出码 **8** 结束；`client fetch 名称 --yes` 直接应用。如果在查看和确认之间配置又变了，则不会应用，需要重新查看。密钥和密码只提示有变化，绝不显示内容。首次获取时没有可比较的旧配置：请使用带 `fp=` 的接入串，以确认连接的是你自己的服务端。
+
 **0.4 之前版本的客户端**只认识基于原始 TCP 的 VLESS。把服务端切换到其它协议或传输方式的入站库入站之前，请先升级这些客户端；使用自动入站的服务端仍可与旧客户端配合使用。
 
 ### TLS 证书
@@ -831,8 +853,9 @@ advanced-wg --lang zh       # 界面语言 en | zh（TUI 中按 L 切换）
 |---|---|
 | 启动界面（服务未运行） | `up/down` 选择、`enter` 执行、`s` 启动已安装的服务、`i` 安装、`e` 嵌入模式、`r` 重新连接、`q` 退出 |
 | 主界面 | `up/down`（或 `k/j`）选择、`enter` 打开、`n` 新建服务端、`c` 新建客户端、`s` 启停、`d` 删除、`x` 中转节点、`i` 服务端入站、`L` 切换语言、`q` 退出；「服务」和「设置」条目用 `enter` 打开 |
-| 服务端 | `s` 启停、`e` 编辑、`i` 接入信息、`t` 重置令牌、`up/down` 选择客户端、`x` 移除客户端、`l` 日志、`esc` 返回 |
+| 服务端 | `s` 启停、`e` 编辑、`i` 接入信息、`t` 重置令牌、`f` 检查转发（Linux）、`up/down` 选择客户端、`x` 移除客户端、`l` 日志、`esc` 返回 |
 | 客户端 | `s` 连接/断开、`f` 获取配置、`m` 切换直连/Xray、`e` 编辑、`l` 日志、`esc` 返回 |
+| 确认变动（按 `f` 之后） | `v` 查看变动、`y` 应用并重新连接、`n`/`esc` 保留当前配置 |
 | 中转节点 | `a` 导入链接、`u` 订阅、`n` 手动添加、`enter`/`e` 编辑、`v` 分享链接、`t` 测延迟、`d` 删除、`esc` 返回 |
 | 服务端入站 | `n` 添加、`enter`/`e` 编辑、`v` 详情、`d` 删除、`esc` 返回 |
 | 服务 | `i` 安装、`s` 启动、`t` 停止、`r` 重启、`esc` 返回 |
@@ -906,7 +929,7 @@ sudo advanced-wg instance disable c1     # 不随服务启动
 ### 服务重启与崩溃
 
 - 服务启动时，会先关闭未运行实例遗留下来的 WireGuard 接口，再启动标记为自动启动的实例。唯一的例外是 `advanced-wg upgrade` 期间的重启：这时新服务会接管这些接口（见[升级](#10-升级)）。
-- xray 子进程随服务一起退出：Windows 上它们位于设置了 `KILL_ON_JOB_CLOSE` 的 Job 对象中，Linux 上设置了 `Pdeathsig` = SIGKILL。macOS 上（以及作为所有系统上的第二道保障）会用 `<数据目录>/run` 中的 PID 文件清理崩溃后残留的进程；只有在核对了可执行文件、命令行和启动时间之后，才会结束对应进程。
+- xray 子进程随服务一起退出：Windows 上它们位于设置了 `KILL_ON_JOB_CLOSE` 的 Job 对象中，Linux 上设置了 `Pdeathsig` = SIGKILL。macOS 上（以及作为所有系统上的第二道保障）会用 `<数据目录>/run` 中的 PID 文件清理崩溃后残留的进程；只有在核对了可执行文件、启动时间和命令行（Windows 不核对命令行）之后，才会结束对应进程。
 - xray 进程意外退出会自动重启。
 - 服务本身崩溃后由服务管理器拉起：systemd 的 `Restart=on-failure`、launchd 的 `KeepAlive`、Windows 的恢复操作（5 秒 / 10 秒 / 30 秒）。
 
@@ -1122,7 +1145,7 @@ sudo ./advanced-wg-new service start
 - **程序所在目录可被其他用户写入**（例如 Intel Mac 上属于 Homebrew 的 `/usr/local/bin`）：`upgrade` 以退出码 7 拒绝，离线模式也一样；请手动替换程序。
 - **WireGuard 配置有变化就会重建。** 接管时比较的是每个接口渲染出的 WireGuard 配置的哈希。如果新版本渲染出的配置不同，或者已保存的配置与接口正在使用的不一致，该实例就会重建（实例日志中显示 `the configuration of awg0 changed (or was not recorded); rebuilding the interface`）。
 - **最近一次变更已应用失败的实例**（`instance status` 显示错误、未同步）会被旧服务完全停止，再由新服务按普通方式重新启动（重建接口）。如果它没能恢复同步，这只是警告，不会导致回滚。
-- **同一时间只能进行一个升级。** 之前的升级尚未结束时，新的请求会被拒绝（退出码 8）。辅助进程结束或崩溃后留下的标记，在超过 2 分钟后会于服务下次启动时删除，最多阻止新的升级 10 分钟。
+- **同一时间只能进行一个升级。** 之前的升级尚未结束时，新的请求会被拒绝（退出码 8）。辅助进程结束或崩溃后留下的标记，在超过 2 分钟后（如果新服务已经接管，则为 10 分钟）会于服务下次启动时删除，最多阻止新的升级 10 分钟。
 - **验证情况。** 升级功能有自动化测试覆盖（模拟的 WireGuard 后端、真实的 xray），但服务管理器相关的步骤（systemd-run 和 systemctl、launchctl、服务控制管理器）、Linux/macOS 上的调用者核验、真实的 WireGuard 接口，以及包含进程启动在内的真实中断时长，都还没有在真实机器上验证。欢迎反馈结果（见[验证清单](#15-新安装的验证清单)）。
 
 ---
@@ -1132,11 +1155,12 @@ sudo ./advanced-wg-new service start
 ```
 advanced-wg [全局参数]                          打开 TUI
 advanced-wg [全局参数] <命令> [参数]            执行命令（不弹出交互提示；在终端中
-                                                执行 upgrade 且未加 --yes 时除外）
+                                                执行 upgrade 或 client fetch 且未加
+                                                --yes 时除外）
 advanced-wg help [命令]  |  advanced-wg <命令> --help
 ```
 
-命令从不提问，可以放心用在脚本里（唯一的例外：在终端中执行 `upgrade` 且未加 `--yes` 时，会先显示计划并询问后再开始）。破坏性操作必须加 `--yes`。实例、节点和服务端入站既可以用**名称**也可以用 **ID** 指定；如果一个名称匹配到多项，请改用 ID（`instance list` / `node list` / `inbound list` 中可以看到）。`server|client create` 加上 `--if-not-exists` 后，脚本可以重复执行：条目已存在时会输出它并以 0 退出。
+命令从不提问，可以放心用在脚本里（两个例外，都只发生在终端中且未加 `--yes` 时：`upgrade` 会先显示计划并询问后再开始；`client fetch` 在服务端下发[重大变动](#确认服务端下发的变动)时会询问）。破坏性操作必须加 `--yes`。实例、节点和服务端入站既可以用**名称**也可以用 **ID** 指定；如果一个名称匹配到多项，请改用 ID（`instance list` / `node list` / `inbound list` 中可以看到）。`server|client create` 加上 `--if-not-exists` 后，脚本可以重复执行：条目已存在时会输出它并以 0 退出。
 
 ### 全局参数与环境变量
 
@@ -1190,7 +1214,7 @@ advanced-wg client create --name 名称 (--join 接入串 | --server 地址 [--a
       [--mode direct|xray] [--local-port 端口] [--chain n1,n2] [--autostart]
       [--fetch] [--if-not-exists] [--json]
 advanced-wg client set 名称 [选项] [--no-wait] [--json]
-advanced-wg client fetch 名称 [--no-wait] [--json]
+advanced-wg client fetch 名称 [--yes] [--no-wait] [--json]
 advanced-wg client show 名称 [--json]
 ```
 
@@ -1208,6 +1232,7 @@ advanced-wg client show 名称 [--json]
 | `--iface 名称` | WireGuard 接口（`""` 表示第一个空闲的 `awgN`） |
 | `--autostart[=false]` | 随服务启动 |
 | `--fetch` | （`create`）创建后立即从服务端获取配置 |
+| `--yes` | （`fetch`）不询问，直接应用[重大变动](#确认服务端下发的变动) |
 | `--if-not-exists` | （`create`）客户端已存在时输出它并以 0 退出 |
 
 **接入串与令牌来源。** `advanced-wg server join-url 名称 --host 地址` 输出 `advwg://<令牌>@<地址>:<端口>?fp=<sha256>`（未指定 `--port` 时端口为服务端的服务端口），`client create --join 接入串` 直接使用它。接入串里包含接入令牌，请像对待密码一样传递。`client create` 的令牌来源按推荐程度依次为：`--join`、`--token-file 文件`（`-` 表示标准输入）、环境变量 `ADVANCED_WG_TOKEN`；`--token` 也能用，但令牌会出现在进程列表中。
@@ -1289,7 +1314,7 @@ advanced-wg settings set [--xray-path 路径] [--wg-quick-path 路径] [--wg-pat
                          [--xray-log-level warning|info|debug|error|none] [--lang en|zh] [--json]
 ```
 
-`settings set` 中路径为空（`""`）表示自动检测。Windows 上 `--wg-quick-path` 指的是 `wireguard.exe` 的路径。
+`settings set` 中路径为空（`""`）表示自动检测。Windows 上 `--wg-quick-path` 指的是 `wireguard.exe` 的路径。服务运行时，只有 root 或已提升权限的管理员可以修改这三个路径（通过 `apply` 也一样），因为服务会以最高权限运行这些程序。
 
 ### apply、export、install、uninstall、service、version
 
@@ -1329,7 +1354,7 @@ advanced-wg upgrade 新程序 [--dry-run] [--yes|-y] [--force] [--wait] [--json]
 | 5 | 网络不通 |
 | 6 | 服务未运行 |
 | 7 | 权限不足 |
-| 8 | 冲突（名称、端口或接口重复） |
+| 8 | 冲突（名称、端口或接口重复；或 `client fetch` 收到未经确认的重大变动） |
 
 ### JSON 输出
 
@@ -1397,9 +1422,13 @@ Apply       {"instance": name, "running": bool, "waited": bool, "in_sync": bool,
 Mutation    server create|set, client create|set|fetch, instance enable|disable:
             {"instance": Instance (with details), "created": bool (create only; false when
              --if-not-exists found it), "fetch": {"message", "address", "pinned": bool,
-             "fingerprint"} (fetch only), "apply": Apply (omitted if not applicable),
+             "fingerprint", "pending": bool, "digest", "changes": [Change]} (fetch only;
+             pending: significant changes, nothing was applied, exit code 8),
+             "apply": Apply (omitted if not applicable),
              "warnings": [string] (omitted if none; server set adds a note when the clients
              must fetch their config again)}
+            Change: {"field", "old", "new", "secret": bool, "significant": bool} (old, new
+             and secret omitted if empty; the values of secrets are never included)
 
 Action      instance start|stop|restart|delete, node delete, inbound delete:
             {"action": "start"|"stop"|"restart"|"delete", "kind": "server"|"client"|"node"|"inbound",
@@ -1649,14 +1678,14 @@ inbounds:
 **WireGuard**
 
 - peer 和 endpoint 通过 wgctrl 修改（Linux 上走 netlink，macOS 上走 wireguard-go 的 UAPI socket，Windows 上走 WireGuardNT），失败时退回到 `wg` 命令。接口的启停仍使用 `wg-quick` / WireGuard 隧道服务。
-- 客户端在直连和 Xray 之间切换时，只会启动或停止 xray 并修改 peer 的 endpoint，不会重建接口（这也是这类客户端始终使用 MTU 1280 的原因）。
+- 客户端在直连和 Xray 之间切换时，只会启动或停止 xray 并修改 peer 的 endpoint，不会重建接口（这也是这类客户端的 MTU 最多为 1280 的原因）。
 
 **状态。** `instance status`（及其 `--json`）会显示 `desired_generation`、`applied_generation`、`in_sync`、`apply_method`（`start`、`hot`、`restart` 或 `none`）和 `last_error`。修改运行中实例的命令会等待变更应用完成，除非加了 `--no-wait`。
 
 ### 进程守护
 
 - xray 子进程随服务一起退出：Windows 上它们位于设置了 `KILL_ON_JOB_CLOSE` 的 Job 对象中，Linux 上设置了 `Pdeathsig` = SIGKILL。
-- 所有系统上都会用 `<数据目录>/run` 中的 PID 文件清理崩溃后残留的进程（macOS 上这是唯一的机制）。只有在核对了可执行文件、命令行和启动时间之后，才会结束对应进程。
+- 所有系统上都会用 `<数据目录>/run` 中的 PID 文件清理崩溃后残留的进程（macOS 上这是唯一的机制）。只有在核对了可执行文件、启动时间和命令行（Windows 只核对前两项，已足够）之后，才会结束对应进程。
 - 服务启动时，会先关闭未运行实例遗留下来的 WireGuard 接口，再启动标记为自动启动的实例（用 `instance enable|disable` 控制）。在 `advanced-wg upgrade` 期间，新的交接标记（`<数据目录>/run/upgrade.json`，写入不超过 2 分钟）会让新服务改为接管其中列出的接口，见[升级](#10-升级)。
 - xray 进程意外退出会自动重启。
 
@@ -1664,6 +1693,7 @@ inbounds:
 
 - 配置下发服务使用自签名 TLS 证书 + **证书指纹固定**：客户端可填写服务端显示的指纹（接入串中已包含）；留空则首次连接时信任并固定（TOFU），之后指纹不符将拒绝连接。
 - 客户端只上传 WireGuard **公钥**，私钥不离开客户端。
+- 客户端收到的配置在保存之前会严格校验，写入 WireGuard 配置文件之前还会再检查一次，因为 `wg-quick` 会以 root 执行 `PostUp` 之类的行。重大变动需要确认，见[确认服务端下发的变动](#确认服务端下发的变动)。
 - 令牌常量时间比较；1 分钟内失败 5 次封禁来源 IP 5 分钟。重置令牌不影响已注册客户端。
 - 每个客户端独立的预共享密钥；在服务端移除客户端立即生效。
 - `state.json`（含私钥）及所有生成的配置文件权限均为 0600。系统数据目录在 Linux/macOS 上为 0700、属主 root，在 Windows 上通过 ACL 限定为仅 SYSTEM 和 Administrators 可访问。
@@ -1707,7 +1737,7 @@ inbounds:
 | `upgrade`：`this service process is not the one the service manager runs (...)`、`systemd-run was not found ...` 或（Windows）`the service runs inside a job object that kills all its processes ...`，退出码 **2** | 辅助进程无法重启服务：服务是在前台手动启动的、Linux 没有使用 systemd，或者 Windows 服务所在的 Job 对象会结束辅助进程。停止服务（`advanced-wg service stop`、你的 init 系统，或对前台运行的服务按 Ctrl+C），再次运行 `advanced-wg upgrade 新程序`（[离线模式](#服务未运行时)；没有已安装的服务时它替换的是你正在运行的程序，所以请使用已安装的 `advanced-wg`），然后启动服务。 |
 | `upgrade`：`the running service is too old for a seamless upgrade (it has no upgrade route) ...`（退出码 **1**），或 `unknown command "upgrade"`（退出码 **2**） | 运行中的服务，或你运行的已安装程序，还没有升级命令。按报错打印的三步操作（`service stop`、`upgrade 新程序 --yes`、`service start`，用新程序执行），见[从没有 upgrade 命令的版本升级](#从没有-upgrade-命令的版本升级)。 |
 | `upgrade`（服务未运行）：`the service is installed, but the binary it runs cannot be determined (...)`，退出码 **1** | 无法读取 systemd 单元、launchd plist 或 Windows 服务配置，或其中没有程序路径。请手动替换程序，或用 `install` 重新安装。 |
-| `upgrade`：`an upgrade to X is already in progress (started ...)`，退出码 **8** | 等待它完成；`advanced-wg info` 会显示结果。中途中断的升级留下的标记，超过 2 分钟后会在服务下次启动时删除，最多阻止 10 分钟。 |
+| `upgrade`：`an upgrade to X is already in progress (started ...)`，退出码 **8** | 等待它完成；`advanced-wg info` 会显示结果。中途中断的升级留下的标记，超过 2 分钟后（如果新服务已经接管，则为 10 分钟）会在服务下次启动时删除，最多阻止 10 分钟。 |
 | `Last upgrade: upgrade X -> Y failed: the service was stopped or restarted by someone else before the upgrade restart ...` | 升级受理之后、辅助进程重启服务之前，服务被（管理员或服务管理器）停止或重启了，因此辅助进程没有做任何操作。新程序已经安装，将从下次启动起运行，但未经检查：启动服务后请检查 `advanced-wg info` 和各个实例。 |
 | `info` / `service status` 中显示 `Last upgrade: upgrade X -> Y failed and was rolled back: <原因>`，或 `upgrade --wait` 以退出码 **1** 结束 | 新版本没有通过[健康检查](#健康检查与自动回滚)；旧版本已重新运行并接管了接口。原因就在这一行中；详细信息在 `<数据目录>/upgrade.log`（Linux 上还有 `journalctl -u 'advanced-wg-upgrade-*'`）和服务日志中，服务日志里也有新版本自己的启动错误。`instances not healthy: 名称: ...` 请看 `advanced-wg logs 名称`。在健康检查期间停止服务也会导致回滚。如果这一行还附有 `rollback problem: ...`，说明旧版本无法恢复或无法启动：请[手动回滚](#手动回滚)。`no upgrade result within 3m0s` 表示结果没有及时到达：稍后查看 `advanced-wg info` 和 `upgrade.log`。 |
 | `sudo: advanced-wg: command not found` | sudo 的 `secure_path` 不含 `/usr/local/bin`：改用 `/usr/local/bin/advanced-wg`，或安装时加 `--group`。 |

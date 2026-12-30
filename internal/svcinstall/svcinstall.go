@@ -44,7 +44,7 @@ const (
 // Options of install.
 type Options struct {
 	DataDir    string // empty = config.SystemDirFor(goos)
-	Lang       string // en | zh, passed to the service
+	Lang       string // en | zh, stored as the saved language setting (empty = keep it)
 	Group      string // Linux/macOS: group allowed to use the control socket
 	ImportFrom string // copy state.json from this legacy data dir
 	NoStart    bool
@@ -64,6 +64,7 @@ type Plan struct {
 	GOOS         string
 	BinaryTarget string
 	DataDir      string
+	Lang         string // language saved in the settings (empty = unchanged)
 	Endpoint     string
 	Files        []File
 	Commands     [][]string
@@ -137,11 +138,8 @@ func WindowsInstallDir() string { return programFiles("windows") + `\` + Display
 
 // serviceArgs are the arguments of the service command line.
 func serviceArgs(goos string, o Options, dataDir string) []string {
-	args := []string{"--data", dataDir}
-	if o.Lang != "" {
-		args = append(args, "--lang", o.Lang)
-	}
-	args = append(args, "service")
+	// (no --lang: it would override the saved language at every start)
+	args := []string{"--data", dataDir, "service"}
 	if o.Group != "" && goos != "windows" {
 		args = append(args, "--group", o.Group)
 	}
@@ -178,6 +176,7 @@ func BuildPlan(goos string, o Options) (*Plan, error) {
 	p := &Plan{
 		GOOS:        goos,
 		DataDir:     dataDir,
+		Lang:        o.Lang,
 		Endpoint:    ipc.EndpointFor(goos),
 		ServiceName: ServiceName,
 		Args:        serviceArgs(goos, o, dataDir),
@@ -628,6 +627,9 @@ func (p *Plan) Render() string {
 	if p.DataDirSDDL != "" {
 		line(i18n.T("Data directory ACL", "数据目录 ACL"), p.DataDirSDDL)
 	}
+	if p.Lang != "" {
+		line(i18n.T("Language setting", "语言设置"), p.Lang)
+	}
 	line(i18n.T("Control endpoint", "控制端点"), p.Endpoint)
 	line(i18n.T("Service name", "服务名称"), p.ServiceName)
 	line(i18n.T("Command line", "命令行"), p.CommandLine)
@@ -746,6 +748,22 @@ func Install(o Options, out io.Writer) error {
 			legacy, p.DataDir, shQuote(legacy))
 	}
 	return installPlatform(p, o, src, out)
+}
+
+// saveLang stores the language given to install as the saved setting, which
+// the service follows. It runs before the service is started.
+func saveLang(dir, lang string) error {
+	if lang == "" {
+		return nil
+	}
+	st, err := config.Open(dir)
+	if err != nil {
+		return err
+	}
+	return st.Update(func(d *config.Data) error {
+		d.Settings.Language = lang
+		return nil
+	})
 }
 
 // importState copies <from>/state.json into dir (which must not have one).

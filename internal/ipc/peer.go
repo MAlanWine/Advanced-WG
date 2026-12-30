@@ -39,7 +39,8 @@ func PeerOf(r *http.Request) (Peer, error) {
 }
 
 // RequirePrivileged is the default check of routes that make the service
-// run a program as root/SYSTEM (upgrade): the caller must be root or an
+// run a program as root/SYSTEM (upgrade), or choose which one it runs (the
+// tool paths in settings and apply): the caller must be root or an
 // elevated Administrator / SYSTEM, whatever the endpoint ACL allows (install
 // --group lets non-root users connect). If the identity cannot be
 // determined the request is refused.
